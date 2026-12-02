@@ -564,3 +564,155 @@ async fn replacements_are_atomic_and_match_whole_names() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn concurrent_requests_and_spawned_tasks_keep_their_own_locale() {
+    let root = root("concurrency", &[SPANISH, FRENCH]);
+    let app = configure(&root).create();
+    let greet = |locale: &'static str| {
+        app.scope(async move || {
+            lang::set_locale(locale);
+            tokio::task::yield_now().await;
+
+            let spawned = laravel::task::spawn(async { lang::get!("Welcome back, :name!", name = "Taylor") })
+                .await
+                .unwrap();
+
+            (lang::get!("Welcome back, :name!", name = "Taylor"), spawned)
+        })
+    };
+
+    let (spanish, english) = tokio::join!(greet("es"), greet("en"));
+
+    assert_eq!(spanish.0, "¡Bienvenido de nuevo, Taylor!");
+    assert_eq!(
+        spanish.1, "¡Bienvenido de nuevo, Taylor!",
+        "a spawned task speaks its request's language"
+    );
+    assert_eq!(english.0, "Welcome back, Taylor!");
+    assert_eq!(english.1, "Welcome back, Taylor!");
+}
+
+#[tokio::test]
+async fn code_can_run_in_another_locale_without_changing_the_request() {
+    let root = root("with-locale", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            let (inside, spawned, changed) = lang::with_locale("es", async {
+                let spawned = laravel::task::spawn(async { lang::locale() }).await.unwrap();
+                let inside = lang::get!("Previous");
+                lang::set_locale("fr");
+
+                (inside, spawned, lang::get!("Settings"))
+            })
+            .await;
+
+            assert_eq!(inside, "Anterior");
+            assert_eq!(spawned, "es");
+            assert_eq!(changed, "Paramètres", "set_locale changes the scoped language");
+            assert_eq!(lang::locale(), "en", "the request is back in its own language");
+            assert_eq!(lang::get!("Previous"), "Previous");
+        })
+        .await;
+}
+
+struct Receipt;
+
+impl laravel::mail::Mailable for Receipt {
+    fn build(&self) -> laravel::Result<laravel::mail::Message> {
+        Ok(laravel::mail::Message::new()
+            .subject(lang::get!("Welcome back, :name!", name = "Taylor"))
+            .text(lang::locale()))
+    }
+}
+
+struct Customer {
+    email: &'static str,
+    locale: &'static str,
+}
+
+impl laravel::notification::ReceivesMail for Customer {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(self.email))
+    }
+}
+
+struct Welcome;
+
+impl laravel::notification::Notification<Customer> for Welcome {
+    type Channels = laravel::notification::Mail;
+
+    fn locale(&self, customer: &Customer) -> Option<String> {
+        Some(customer.locale.to_owned())
+    }
+}
+
+impl laravel::notification::ToMail<Customer> for Welcome {
+    fn mail(&self, _: &Customer) -> laravel::Result<impl laravel::mail::Mailable> {
+        Ok(Receipt)
+    }
+}
+
+#[tokio::test]
+async fn emails_and_notifications_are_built_in_their_recipients_locale() {
+    let root = root("recipients", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .with_config(|config, _| config.queue.default = "sync".into())
+        .create()
+        .scope(async || {
+            let mail = laravel::mail::fake();
+            laravel::mail::to("ana@example.com")
+                .locale("es")
+                .send(Receipt)
+                .await
+                .unwrap();
+            laravel::mail::to("ana@example.com")
+                .locale("es")
+                .queue(Receipt)
+                .await
+                .unwrap();
+            laravel::mail::to("taylor@example.com").send(Receipt).await.unwrap();
+
+            let sent = mail.sent::<Receipt>();
+            assert_eq!(sent[0].subject(), "¡Bienvenido de nuevo, Taylor!");
+            assert_eq!(sent[1].subject(), "Welcome back, Taylor!");
+            assert_eq!(mail.queued::<Receipt>()[0].subject(), "¡Bienvenido de nuevo, Taylor!");
+            assert_eq!(lang::locale(), "en");
+
+            let notifications = laravel::notification::fake();
+            let customers = [
+                Customer {
+                    email: "ana@example.com",
+                    locale: "es",
+                },
+                Customer {
+                    email: "taylor@example.com",
+                    locale: "en",
+                },
+            ];
+            laravel::notification::to(&customers[..]).send(Welcome).await.unwrap();
+            laravel::notification::to(&customers[1])
+                .locale("es")
+                .send(Welcome)
+                .await
+                .unwrap();
+
+            let subjects: Vec<String> = notifications
+                .sent::<Welcome>()
+                .iter()
+                .map(|sent| sent.mail().unwrap().subject().to_owned())
+                .collect();
+            assert_eq!(
+                subjects,
+                [
+                    "¡Bienvenido de nuevo, Taylor!",
+                    "Welcome back, Taylor!",
+                    "¡Bienvenido de nuevo, Taylor!"
+                ]
+            );
+        })
+        .await;
+}

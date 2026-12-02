@@ -18,5 +18,5 @@
 pub(crate) use laravel_core::lang::*;
 pub use laravel_core::lang::{
     Count, add_lines, choice, choice_for_locale, fallback, get, get_for_locale, has, has_for_locale, is_locale, locale,
-    set_fallback, set_locale,
+    set_fallback, set_locale, with_locale,
 };

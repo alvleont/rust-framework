@@ -266,7 +266,73 @@ pub fn locale() -> String {
 /// Panics outside the application.
 #[track_caller]
 pub fn set_locale(locale: impl Into<String>) {
-    choose(&Context::expect("lang::set_locale"), locale.into());
+    let context = Context::expect("lang::set_locale");
+    let locale = locale.into();
+    if let Ok(scoped) = SCOPED.try_with(Arc::clone) {
+        *scoped.lock().unwrap_or_else(PoisonError::into_inner) = locale.into();
+        return;
+    }
+
+    choose(&context, locale);
+}
+
+tokio::task_local! {
+    /// The language [`with_locale`] runs a future in. [`set_locale`] changes it within the future.
+    static SCOPED: Scoped;
+}
+
+/// The language of a [`with_locale`] future.
+#[doc(hidden)]
+pub type Scoped = Arc<Mutex<Arc<str>>>;
+
+/// Runs `future` in `locale`, then returns to the current language, as Laravel Classic's
+/// `App::withLocale` does. Other futures of the request, such as its other tasks, keep their
+/// language.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// # async fn example() {
+/// let subject = lang::with_locale("es", async { lang::get!("Your order has shipped.") }).await;
+/// # }
+/// ```
+pub async fn with_locale<F: Future>(locale: impl Into<String>, future: F) -> F::Output {
+    SCOPED.scope(Arc::new(Mutex::new(locale.into().into())), future).await
+}
+
+/// Runs `function` in `locale`, or in the current language when there is none, as code that
+/// builds a message for a recipient does.
+#[doc(hidden)]
+pub fn with_locale_sync<R>(locale: Option<String>, function: impl FnOnce() -> R) -> R {
+    match locale {
+        Some(locale) => SCOPED.sync_scope(Arc::new(Mutex::new(locale.into())), function),
+        None => function(),
+    }
+}
+
+/// The [`with_locale`] language the caller runs in, which a spawned task keeps.
+#[doc(hidden)]
+#[must_use]
+pub fn scoped() -> Option<Scoped> {
+    SCOPED.try_with(Arc::clone).ok()
+}
+
+/// Runs `future` in the [`with_locale`] language of the task that spawned it.
+#[doc(hidden)]
+pub async fn in_scope<F: Future>(scoped: Option<Scoped>, future: F) -> F::Output {
+    match scoped {
+        Some(scoped) => SCOPED.scope(scoped, future).await,
+        None => future.await,
+    }
+}
+
+/// Runs `function` in the [`with_locale`] language of the task that started it.
+#[doc(hidden)]
+pub fn in_scope_sync<R>(scoped: Option<Scoped>, function: impl FnOnce() -> R) -> R {
+    match scoped {
+        Some(scoped) => SCOPED.sync_scope(scoped, function),
+        None => function(),
+    }
 }
 
 /// Returns the language used when the current language has no translation for a text: the one
@@ -390,6 +456,10 @@ pub fn choose(context: &Context, locale: String) {
 #[doc(hidden)]
 #[must_use]
 pub fn chosen(context: &Context) -> Option<Arc<str>> {
+    if let Ok(scoped) = SCOPED.try_with(|scoped| scoped.lock().unwrap_or_else(PoisonError::into_inner).clone()) {
+        return Some(scoped);
+    }
+
     context
         .local::<Chosen>()
         .0

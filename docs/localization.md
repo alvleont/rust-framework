@@ -14,6 +14,7 @@
     - [Handling missing translations](#handling-missing-translations)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
+    - [Running code in another language](#running-code-in-another-language)
 - [Package translations](#package-translations)
 
 <a name="introduction"></a>
@@ -278,15 +279,44 @@ Your own messages from `messages(...)` and from custom rules' `field.reject(...)
 <a name="queued-jobs-and-emails"></a>
 ## Queued jobs and emails
 
-A job runs in the language that was current when it was dispatched. When a request sets Spanish and queues an email, the email's subject and template are translated into Spanish, even though a queue worker builds the email later. This includes the emails Laravel sends, such as [password reset](passwords.md) and [email verification](verification.md) links.
+A job runs in the language that was current when it was dispatched. When a request sets Spanish and queues an email, the email's subject and template are translated into Spanish. This includes the emails Laravel sends, such as [password reset](passwords.md) and [email verification](verification.md) links.
 
-To send an email in a user's own language, set it before you queue the email:
+To send an email in a user's own language, give the language to the email. The mailable is built in that language, and the rest of the request keeps its own:
 
 ```rust
-lang::set_locale(&user.locale);
-
-mail::to(&user).queue(OrderShipped { order_id: order.id }).await?;
+mail::to(&user).locale(&user.locale).queue(OrderShipped { order_id: order.id }).await?;
 ```
+
+A [notification](notifications.md) takes a language the same way, or from each notifiable. Implement `locale` on the notification to return the language each notifiable reads, such as a `locale` column on your `users` table:
+
+```rust
+impl Notification<User> for InvoicePaid {
+    type Channels = Mail;
+
+    fn locale(&self, user: &User) -> Option<String> {
+        Some(user.locale.clone())
+    }
+}
+
+notification::to(&users).send(InvoicePaid { amount }).await?;
+
+notification::to(&users).locale("es").send(InvoicePaid { amount }).await?;
+```
+
+A language given with `.locale(..)` wins over the notification's `locale` method.
+
+<a name="running-code-in-another-language"></a>
+### Running code in another language
+
+To run other code in another language, pass it to `lang::with_locale`. Within the future, text is translated into that language, and jobs it dispatches run in it. Once the future finishes, the request is back in its own language, and the request's other tasks never see the change:
+
+```rust
+let summary = lang::with_locale(&user.locale, async {
+    lang::get!("Your order has shipped.")
+}).await;
+```
+
+Tasks the future starts with [`task::spawn`](tasks.md) run in its language too.
 
 <a name="package-translations"></a>
 ## Package translations
