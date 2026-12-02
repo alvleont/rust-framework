@@ -246,7 +246,7 @@ if lang::is_locale("es") {
 }
 ```
 
-`lang::fallback()` returns the fallback language, and `lang::set_fallback` changes it for the rest of the request, command, or job.
+`lang::fallback()` returns the fallback language, and `lang::set_fallback` changes it for the rest of the request, command, or job. Unlike the language, a queued job doesn't keep it.
 
 <a name="checking-and-adding-translations"></a>
 ## Checking and adding translations

@@ -353,7 +353,8 @@ pub fn fallback() -> String {
     fallback_of(&Context::expect("lang::fallback"))
 }
 
-/// Sets the fallback language of the current request, command, or job.
+/// Sets the fallback language of the current request, command, or job. Unlike the language, a
+/// job doesn't keep the fallback language of the code that queued it, as in Laravel Classic.
 ///
 /// # Panics
 ///
