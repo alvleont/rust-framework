@@ -1011,6 +1011,104 @@ fn an_invalid_file_in_a_language_directory_stops_the_application() {
     assert!(error.contains("orders.json"), "{error}");
 }
 
+const ORDERS: &[(&str, &str)] = &[
+    (
+        "lang/es/orders.json",
+        r#"{
+            "welcome": "Hola :name, :Name, :NAME",
+            "apples": "{0} Ninguna|{1} Una|[2,*] :count manzanas",
+            "status": {"shipped": "Enviado", "draft": {"saved": "Borrador guardado"}},
+            "status.cancelled": "Cancelado",
+            "empty": "",
+            "lines": {"one": "Una"}
+        }"#,
+    ),
+    ("lang/fr/orders.json", r#"{"status": {"lost": "Perdu"}}"#),
+    ("lang/es.json", r#"{"orders.welcome": "Bienvenido desde es.json"}"#),
+];
+
+#[tokio::test]
+async fn short_keys_read_the_files_in_a_languages_directory() {
+    let root = root("short-keys", ORDERS);
+
+    configure(&root)
+        .with_services(|app| {
+            app.translations(laravel::embed!("tests/fixtures/package/lang"));
+        })
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(
+                lang::get!("orders.status.shipped"),
+                "Enviado",
+                "the application wins over the package"
+            );
+            assert_eq!(
+                lang::get!("orders.status.returned"),
+                "Devuelto",
+                "the package fills the gaps"
+            );
+            assert_eq!(lang::get!("orders.status.draft.saved"), "Borrador guardado");
+            assert_eq!(
+                lang::get!("orders.status.cancelled"),
+                "Cancelado",
+                "a key with dots wins as written"
+            );
+            assert_eq!(lang::get!("orders.status.lost"), "Perdu", "short keys fall back too");
+            assert_eq!(lang::get!("orders.unknown"), "orders.unknown");
+            assert_eq!(lang::get!("orders.lines"), "orders.lines", "an object isn't a line");
+            assert_eq!(lang::get!("orders.empty"), "orders.empty");
+            assert_eq!(lang::get!("Your order has shipped."), "Your order has shipped.");
+            assert_eq!(
+                lang::get!("orders.welcome", name = "taylor"),
+                "Bienvenido desde es.json",
+                "text keys win over short keys"
+            );
+            assert_eq!(lang::choice!("orders.apples", 0), "Ninguna");
+            assert_eq!(lang::choice!("orders.apples", 3), "3 manzanas");
+            assert!(lang::has("orders.status.shipped"));
+            assert!(!lang::has("orders.unknown"));
+            assert!(lang::has_for_locale("orders.status.lost", "fr"));
+            assert!(!lang::has_for_locale("orders.status.lost", "es"));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn short_keys_fill_in_placeholders() {
+    let root = root("short-key-placeholders", &[ORDERS[0], ORDERS[1]]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(
+                lang::get!("orders.welcome", name = "taylor"),
+                "Hola taylor, Taylor, TAYLOR"
+            );
+        })
+        .await;
+}
+
+#[test]
+fn a_directory_file_with_a_value_that_isnt_text_stops_the_application() {
+    let root = root(
+        "invalid-short-keys",
+        &[("lang/es/orders.json", r#"{"status": {"shipped": ["Enviado"]}}"#)],
+    );
+
+    let Err(StartupError::Translations(error)) = configure(&root).try_create() else {
+        panic!("the application started");
+    };
+
+    assert!(
+        error.contains("orders.json") && error.contains("status.shipped"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
     let root = root("not-a-directory", &[("lang", "")]);

@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Configuration](#configuration)
 - [Writing translations](#writing-translations)
+    - [Short keys](#short-keys)
     - [Publishing Laravel's text](#publishing-laravels-text)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
@@ -79,6 +80,29 @@ When two files translate the same text, `lang/es.json` wins over the files in `l
 When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json` and `zh_Hant_TW` reads `zh_Hant.json` then `zh.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
 Laravel reads the files when your application starts. A file that isn't a JSON object of strings stops the application from starting, with an error naming the file. In debug mode, Laravel reads the files again when one changes, so an edit shows on the next request, and a file that an edit breaks logs that error and keeps the earlier translations. Outside debug mode, restart the application after you edit the files.
+
+<a name="short-keys"></a>
+### Short keys
+
+A translation may also be found by a short key instead of its English text, as in Laravel Classic. The part of the key before the first dot names a file in the language's directory, and the rest is the key in that file, through any nested objects:
+
+```json
+// lang/es/orders.json
+{
+    "shipped": "Tu pedido ha sido enviado.",
+    "status": {
+        "returned": "Devuelto"
+    }
+}
+```
+
+```rust
+lang::get!("orders.shipped");
+
+lang::get!("orders.status.returned");
+```
+
+In each language, Laravel looks for the key as text first, then as a short key, before it moves on to the next language. A key that the file holds as written, dots included, wins over the path through nested objects. When no file has the key, `lang::get!` returns the key itself, so `orders.shipped` shows up on the page where a translation is missing. Strings at the top of a file in a language's directory are text keys as well, so one file may hold both kinds.
 
 <a name="publishing-laravels-text"></a>
 ### Publishing Laravel's text

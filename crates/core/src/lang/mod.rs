@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
+use serde_json::{Map, Value};
+
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
 
@@ -548,7 +550,9 @@ fn lookup(context: &Context, text: &str, locale: &str, fallback: bool) -> Option
     }
 
     locales.into_iter().find_map(|locale| {
-        let line = translations.find(&locale, text)?;
+        let line = translations
+            .find(&locale, text)
+            .or_else(|| translations.short(&locale, text))?;
         // An empty translation stops the lookup and shows the text, as in Laravel Classic.
         let line = if line.is_empty() { text.to_owned() } else { line };
 
@@ -718,6 +722,9 @@ pub struct Translations {
 struct Files {
     /// Translations by normalized locale, then by English text.
     locales: HashMap<String, (String, HashMap<String, String>)>,
+    /// The files in each language's directory by normalized locale, then by file name, for short
+    /// keys such as `orders.shipped`.
+    groups: HashMap<String, HashMap<String, Map<String, Value>>>,
     /// The locales of the application's own files, which it answers requests in.
     application: Vec<String>,
     /// The files' sizes and times, which tell a reload in debug mode that a file changed.
@@ -831,15 +838,72 @@ impl Translations {
             .and_then(|(_, lines)| lines.get(text))
             .cloned()
     }
+
+    /// The line of a short key such as `orders.shipped` in `locale`.
+    fn short(&self, locale: &str, key: &str) -> Option<String> {
+        self.files
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .short(locale, key)
+    }
 }
 
 impl Files {
-    fn add(&mut self, locale: &str, bytes: &[u8], path: &Path) -> Result<(), String> {
-        let lines: HashMap<String, String> = serde_json::from_slice(bytes)
-            .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
-        self.extend(locale, lines);
+    /// Adds a file's translations. A file in a language's directory, such as `es/orders.json`,
+    /// may also nest objects, which only short keys such as `orders.status.shipped` reach.
+    fn add(&mut self, locale: &str, bytes: &[u8], path: &Path, group: Option<&str>) -> Result<(), String> {
+        let Some(group) = group else {
+            let lines: HashMap<String, String> = serde_json::from_slice(bytes)
+                .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
+            self.extend(locale, lines);
+
+            return Ok(());
+        };
+
+        let invalid = |error: &dyn fmt::Display| {
+            format!(
+                "`{}` isn't a JSON object of strings and objects of strings: {error}",
+                path.display()
+            )
+        };
+        let lines: Map<String, Value> = serde_json::from_slice(bytes).map_err(|error| invalid(&error))?;
+        if let Some(key) = nested_non_string(&lines) {
+            return Err(invalid(&format!("`{key}` isn't a string or an object")));
+        }
+        self.extend(
+            locale,
+            lines
+                .iter()
+                .filter_map(|(text, line)| Some((text.clone(), line.as_str()?.to_owned()))),
+        );
+        merge(
+            self.groups
+                .entry(normalize(locale))
+                .or_default()
+                .entry(group.to_owned())
+                .or_default(),
+            lines,
+        );
 
         Ok(())
+    }
+
+    /// The line of a short key such as `orders.shipped` in `locale`: the `shipped` string of the
+    /// `orders.json` file in the language's directory. Like Laravel Classic's `Arr::get`, a key
+    /// that the file holds as written, dots and all, wins over the path through nested objects.
+    fn short(&self, locale: &str, key: &str) -> Option<String> {
+        let (group, item) = key.split_once('.')?;
+        let lines = self.groups.get(&normalize(locale))?.get(group)?;
+        if let Some(Value::String(line)) = lines.get(item) {
+            return Some(line.clone());
+        }
+        let mut segments = item.split('.');
+        let mut value = lines.get(segments.next()?)?;
+        for segment in segments {
+            value = value.as_object()?.get(segment)?;
+        }
+
+        value.as_str().map(str::to_owned)
     }
 
     fn extend(&mut self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
@@ -864,7 +928,7 @@ impl Source {
                 if let Some(locale) = json_locale(path)
                     && let Some(bytes) = package.read(path, self.debug)
                 {
-                    files.add(locale, &bytes, &package.path(path))?;
+                    files.add(locale, &bytes, &package.path(path), group_name(path))?;
                 }
             }
         }
@@ -878,7 +942,7 @@ impl Source {
                 continue;
             };
             let bytes = std::fs::read(&path).map_err(|error| format!("`{}` can't be read: {error}", path.display()))?;
-            files.add(locale, &bytes, &path)?;
+            files.add(locale, &bytes, &path, group_name(&relative))?;
             if !files.application.iter().any(|known| same_locale(known, locale)) {
                 files.application.push(locale.to_owned());
             }
@@ -924,6 +988,32 @@ impl Source {
                 (path, modified, size)
             })
             .collect()
+    }
+}
+
+/// The file name of a file in a language's directory, such as `orders` for `es/orders.json`.
+fn group_name(path: &str) -> Option<&str> {
+    path.split_once('/')?.1.strip_suffix(".json")
+}
+
+/// The first key, as a path, whose value is neither a string nor an object of them.
+fn nested_non_string(lines: &Map<String, Value>) -> Option<String> {
+    lines.iter().find_map(|(key, value)| match value {
+        Value::String(_) => None,
+        Value::Object(nested) => nested_non_string(nested).map(|path| format!("{key}.{path}")),
+        _ => Some(key.clone()),
+    })
+}
+
+/// Merges `lines` into `into`, nested objects and all, with `lines` winning.
+fn merge(into: &mut Map<String, Value>, lines: Map<String, Value>) {
+    for (key, value) in lines {
+        match (into.get_mut(&key), value) {
+            (Some(Value::Object(existing)), Value::Object(nested)) => merge(existing, nested),
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
     }
 }
 
