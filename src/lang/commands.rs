@@ -39,7 +39,7 @@ impl LangPublish {
             }
         };
         let mut added = 0;
-        for (text, english) in framework() {
+        for (text, english) in framework()? {
             match lines.get(&text) {
                 Some(_) if !self.force => {}
                 existing => {
@@ -78,9 +78,9 @@ fn read(path: &Path) -> Result<Map<String, Value>, String> {
 }
 
 /// Every text Laravel itself translates, with its English wording, from `resources/lang/en.json`.
-fn framework() -> Map<String, Value> {
+fn framework() -> crate::Result<Map<String, Value>> {
     match serde_json::from_str(include_str!("../../resources/lang/en.json")) {
-        Ok(Value::Object(lines)) => lines,
-        _ => unreachable!("the framework's English text is a JSON object"),
+        Ok(Value::Object(lines)) => Ok(lines),
+        _ => Err(anyhow::anyhow!("the framework's `resources/lang/en.json` isn't a JSON object").into()),
     }
 }
