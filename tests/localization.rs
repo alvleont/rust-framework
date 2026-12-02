@@ -286,3 +286,124 @@ async fn page_links_are_translated() {
     assert_eq!(links[0]["label"], "&laquo; Anterior");
     assert_eq!(links[6]["label"], "Next &raquo;", "the files don't translate Next");
 }
+
+const PLURALS: &[(&str, &str)] = &[
+    (
+        "lang/es.json",
+        r#"{
+            "There is one apple|There are many apples": "Hay una manzana|Hay muchas manzanas",
+            "{0} There are none|[1,19] There are some|[20,*] There are many": "{0} No hay|[1,19] Hay algunas|[20,*] Hay muchas",
+            "{1} :value minute ago|[2,*] :value minutes ago": "{1} hace :value minuto|[2,*] hace :value minutos",
+            "{0} There are none|{1} There is one|[2,*] There are :count": "{0} No hay|{1} Hay una|[2,*] Hay :count"
+        }"#,
+    ),
+    ("lang/ru.json", r#"{"file|files": "файл|файла|файлов"}"#),
+];
+
+#[tokio::test]
+async fn choices_pick_the_form_for_the_count() {
+    let root = root("choices", PLURALS);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            let apples = "There is one apple|There are many apples";
+            assert_eq!(lang::choice!(apples, 1), "There is one apple");
+            assert_eq!(lang::choice!(apples, 10), "There are many apples");
+
+            let ranges = "{0} There are none|[1,19] There are some|[20,*] There are many";
+            assert_eq!(lang::choice!(ranges, 0), "There are none");
+            assert_eq!(lang::choice!(ranges, 19), "There are some");
+            assert_eq!(lang::choice!(ranges, 20), "There are many");
+
+            let minutes = "{1} :value minute ago|[2,*] :value minutes ago";
+            assert_eq!(lang::choice!(minutes, 5, value = 5), "5 minutes ago");
+
+            let counted = "{0} There are none|{1} There is one|[2,*] There are :count";
+            assert_eq!(lang::choice!(counted, 3), "There are 3");
+            assert_eq!(lang::choice!(counted, 2.5), "There are 2.5");
+            assert_eq!(lang::choice!(counted, vec!["a", "b", "c"]), "There are 3");
+            assert_eq!(lang::choice!(counted, &["a"][..]), "There is one");
+
+            lang::set_locale("es");
+            assert_eq!(lang::choice!(apples, 1), "Hay una manzana");
+            assert_eq!(lang::choice!(apples, 10), "Hay muchas manzanas");
+            assert_eq!(lang::choice!(ranges, 25), "Hay muchas");
+            assert_eq!(lang::choice!(minutes, 1, value = 1), "hace 1 minuto");
+            assert_eq!(lang::choice!(counted, 1234), "Hay 1234");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn choices_use_the_plural_rule_of_the_translations_language() {
+    let root = root("plural-rules", PLURALS);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("ru");
+            assert_eq!(lang::choice!("file|files", 1), "файл");
+            assert_eq!(lang::choice!("file|files", 3), "файла");
+            assert_eq!(lang::choice!("file|files", 5), "файлов");
+            assert_eq!(lang::choice!("file|files", 21), "файл");
+
+            lang::set_locale("en");
+            assert_eq!(
+                lang::choice!("one apple|many apples", 0),
+                "one apple",
+                "untranslated text uses the fallback locale's rule, French, where zero is singular"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_count_replacement_replaces_the_count() {
+    let root = root("count-replacement", &[]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert_eq!(
+                lang::choice!("{1} :count foos|[2,*] :count foos", 1234, count = "1,234"),
+                "1,234 foos"
+            );
+            assert_eq!(lang::choice!(":Count|:COUNT", 2, count = "many"), "MANY");
+        })
+        .await;
+}
+
+#[cfg(feature = "minijinja")]
+#[tokio::test]
+async fn templates_choose_forms_for_numbers_and_lists() {
+    let root = root(
+        "view-choices",
+        &[
+            PLURALS[0],
+            (
+                "resources/views/apples.html",
+                r#"{{ trans_choice("There is one apple|There are many apples", count) }}, {{ trans_choice("{0} There are none|{1} There is one|[2,*] There are :count", apples) }}, {{ trans_choice("{1} :value minute ago|[2,*] :value minutes ago", 2, value=name) }}"#,
+            ),
+        ],
+    );
+
+    let html = configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            laravel::view::view(
+                "apples",
+                laravel::view::data! { count => 1, apples => vec!["a", "b"], name => "<b>2</b>" },
+            )
+            .render()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        html.into_string(),
+        "Hay una manzana, Hay 2, hace &lt;b&gt;2&lt;/b&gt; minutos"
+    );
+}

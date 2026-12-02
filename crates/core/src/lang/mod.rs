@@ -8,6 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
 
+mod plural;
+
+pub use self::plural::Count;
+#[doc(hidden)]
+pub use self::plural::{Number, plural_index, select};
+
 /// Translates `text` into the current language, filling in its placeholders.
 ///
 /// The text is the English wording, which is also the key of its translation in the language's
@@ -56,6 +62,98 @@ pub fn __translate(
     let context = Context::expect_for("lang::get!", caller);
 
     replace(&find(&context, text.as_ref()), replacements)
+}
+
+/// Translates `text` into the current language, choosing its form for `count`.
+///
+/// The text holds its forms separated by `|`, such as `"There is one apple|There are many
+/// apples"`, and so does its translation. A form may start with the counts it's for: `{0}` for
+/// exactly zero, or `[1,19]` and `[20,*]` for a range. Otherwise the language's plural rule picks
+/// the form, such as the first for one and the second for any other count in English. The
+/// `:count` placeholder holds the count, and other placeholders are filled in as with [`get!`].
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let apples = lang::choice!("{0} There are none|{1} There is one|[2,*] There are :count", 10);
+/// let ago = lang::choice!("{1} :value minute ago|[2,*] :value minutes ago", 5, value = 5);
+/// ```
+///
+/// The count may be any integer or float, or a collection such as a `Vec`, which counts its items.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __lang_choice {
+    ($text:expr, $count:expr $(,)?) => {
+        $crate::lang::__choice(
+            ::std::panic::Location::caller(),
+            $text,
+            $crate::lang::Count::__number(&$count),
+            &[],
+        )
+    };
+    ($text:expr, $count:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::lang::__choice(
+            ::std::panic::Location::caller(),
+            $text,
+            $crate::lang::Count::__number(&$count),
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
+        )
+    };
+}
+
+#[doc(inline)]
+pub use crate::__lang_choice as choice;
+
+#[doc(hidden)]
+pub fn __choice(
+    caller: &'static std::panic::Location<'static>,
+    text: impl AsRef<str>,
+    count: Number,
+    replacements: &[(&str, String)],
+) -> String {
+    let context = Context::expect_for("lang::choice!", caller);
+    let (line, locale) = line_for_choice(&context, text.as_ref());
+
+    choose_and_replace(&line, &locale, count, replacements)
+}
+
+/// Translates `text` and chooses its form for `count`, as [`choice!`] does. Outside the
+/// application, the text's own forms are chosen with English rules.
+#[doc(hidden)]
+#[must_use]
+pub fn pluralize(text: &str, count: Number, replacements: &[(&str, String)]) -> String {
+    let (line, locale) = Context::current().map_or_else(
+        || (text.to_owned(), "en".to_owned()),
+        |context| line_for_choice(&context, text),
+    );
+
+    choose_and_replace(&line, &locale, count, replacements)
+}
+
+/// Chooses the form of `line` for `count` and fills in its placeholders, with the count for
+/// `:count` unless a replacement names it.
+fn choose_and_replace(line: &str, locale: &str, count: Number, replacements: &[(&str, String)]) -> String {
+    let mut replacements = replacements.to_vec();
+    if !replacements.iter().any(|(name, _)| *name == "count") {
+        replacements.push(("count", count.to_string()));
+    }
+
+    replace(&select(line, count, locale), &replacements)
+}
+
+/// The translation of `text` and the locale whose plural rule chooses its form: the locale whose
+/// file translates it, or the fallback locale when the current locale has no translation, as in
+/// Laravel Classic.
+fn line_for_choice(context: &Context, text: &str) -> (String, String) {
+    let config = &context.config().app;
+    match lookup(context, text) {
+        Some((locale, line)) => (line, locale),
+        None => (text.to_owned(), config.fallback_locale.clone()),
+    }
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -154,17 +252,25 @@ pub fn translate(text: &str) -> Cow<'_, str> {
 }
 
 fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
+    lookup(context, text).map_or(Cow::Borrowed(text), |(_, translated)| Cow::Owned(translated))
+}
+
+/// The first translation of `text` among the current locale's candidates, with the locale it was
+/// found in.
+fn lookup(context: &Context, text: &str) -> Option<(String, String)> {
     let translations = context.part::<Translations>();
     if translations.is_empty() {
-        return Cow::Borrowed(text);
+        return None;
     }
     let config = &context.config().app;
     let chosen = chosen(context);
     let locale = chosen.as_deref().unwrap_or(&config.locale);
 
-    candidates(locale, &config.fallback_locale)
-        .find_map(|locale| translations.find(locale, text))
-        .map_or(Cow::Borrowed(text), |translated| Cow::Owned(translated.to_owned()))
+    candidates(locale, &config.fallback_locale).find_map(|locale| {
+        translations
+            .find(locale, text)
+            .map(|translated| (locale.to_owned(), translated.to_owned()))
+    })
 }
 
 /// The languages to look in, in order: the locale, its language without the region (`pt` for

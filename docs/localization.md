@@ -5,6 +5,7 @@
 - [Writing translations](#writing-translations)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
+    - [Pluralization](#pluralization)
     - [Translating in templates](#translating-in-templates)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Validation messages](#validation-messages)
@@ -96,6 +97,51 @@ A placeholder written with a capital, such as `:Name`, capitalizes the value's f
 }
 ```
 
+<a name="pluralization"></a>
+### Pluralization
+
+Languages count things differently, so a text may hold several forms, separated by a `|` character. Pass the text and a count to `lang::choice!`, and it returns the form for that count:
+
+```json
+{
+    "There is one apple|There are many apples": "Hay una manzana|Hay muchas manzanas"
+}
+```
+
+```rust
+let apples = lang::choice!("There is one apple|There are many apples", 10);
+```
+
+Since the count is greater than one, this returns "There are many apples", or "Hay muchas manzanas" in Spanish. Each form may also start with the counts it's for, either one count such as `{0}` or a range such as `[1,19]`, where `*` leaves a side open:
+
+```rust
+let apples = lang::choice!("{0} There are none|[1,19] There are some|[20,*] There are many", count);
+```
+
+The first form whose counts match is used. When none of the forms list their counts, the language's plural rule picks one by its position. English and Spanish use the first form for one and the second for any other count, French uses the first for zero and one, and Russian, Polish, and Arabic use three or more forms:
+
+```json
+{
+    "file|files": "файл|файла|файлов"
+}
+```
+
+These are Laravel Classic's rules. Laravel picks the rule of the language whose file translated the text. When the current language has no translation, it uses the rule of `APP_FALLBACK_LOCALE`. When a text has fewer forms than its language's rule needs, the first form is used.
+
+Forms may hold placeholders, which you fill in after the count. The `:count` placeholder holds the count itself unless you give it another value:
+
+```rust
+lang::choice!("{1} :value minute ago|[2,*] :value minutes ago", 5, value = 5);
+
+lang::choice!("{0} There are none|{1} There is one|[2,*] There are :count", apples.len());
+```
+
+The count may be any integer or float. A collection, such as a `Vec`, counts its items, so you may pass the collection itself:
+
+```rust
+lang::choice!("{0} No comments|{1} One comment|[2,*] :count comments", &post.comments);
+```
+
 <a name="translating-in-templates"></a>
 ### Translating in templates
 
@@ -106,6 +152,12 @@ In a [template](templates.md), translate text with `__`, passing placeholder val
 ```
 
 Like other values in a template, the translated text is escaped, so a user's name can't add HTML to the page.
+
+Choose the form of a text for a count with `trans_choice`. The count may be a number or a list:
+
+```html
+<p>{{ trans_choice("{0} No comments|{1} One comment|[2,*] :count comments", post.comments) }}</p>
+```
 
 <a name="choosing-the-language-of-a-request"></a>
 ## Choosing the language of a request
