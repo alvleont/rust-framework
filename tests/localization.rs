@@ -1255,3 +1255,56 @@ async fn the_missing_translation_handler_doesnt_call_itself() {
 
     assert_eq!(*calls.lock().unwrap(), ["Missing"]);
 }
+
+#[tokio::test]
+async fn scoped_locales_nest_and_end_with_their_future() {
+    let root = root("with-locale-edges", &[SPANISH, FRENCH]);
+    let app = configure(&root)
+        .with_config(|config, _| config.queue.default = "sync".into())
+        .with_services(|services| {
+            services.instance(Locales::default());
+        })
+        .create();
+
+    app.scope(async || {
+        let nested = lang::with_locale("es", async {
+            let inner = lang::with_locale("fr", async { lang::locale() }).await;
+
+            (inner, lang::locale())
+        })
+        .await;
+        assert_eq!(nested, ("fr".to_owned(), "es".to_owned()));
+
+        let panicked =
+            futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(lang::with_locale("es", async {
+                panic!("inside")
+            })))
+            .await;
+        assert!(panicked.is_err());
+        assert_eq!(lang::locale(), "en", "a panic ends the scoped language");
+
+        lang::with_locale("es", async { SendReceipt.dispatch().await.unwrap() }).await;
+        assert_eq!(lang::locale(), "en");
+    })
+    .await;
+
+    assert_eq!(
+        *app.resolve::<Locales>().await.0.lock().unwrap(),
+        ["es: ¡Bienvenido de nuevo, Taylor!"],
+        "a job queued in a scoped language runs in it"
+    );
+}
+
+#[tokio::test]
+async fn a_spawned_task_shares_its_requests_language() {
+    let root = root("spawned-set-locale", &[SPANISH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            laravel::task::spawn(async { lang::set_locale("es") }).await.unwrap();
+
+            assert_eq!(lang::locale(), "es");
+        })
+        .await;
+}
