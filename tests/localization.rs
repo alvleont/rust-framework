@@ -1147,3 +1147,36 @@ async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_lines_while_files_reload_finishes() {
+    let root = root("reload-race", &[("lang/es.json", r#"{"Dashboard": "Tablero"}"#)]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "true"),
+        ]))
+        .create();
+    let file = root.join("lang/es.json");
+
+    let race = app.scope(async move || {
+        let editor = laravel::task::spawn_blocking(move || {
+            for round in 0..300 {
+                std::fs::write(&file, format!(r#"{{"Dashboard": "Tablero {round}"}}"#)).unwrap();
+                lang::set_locale("es");
+                let _ = lang::get!("Dashboard");
+            }
+        });
+        let adder = laravel::task::spawn_blocking(|| {
+            for round in 0..300 {
+                lang::add_lines("es", [(format!("Line {round}"), "Línea".to_owned())]);
+            }
+        });
+        editor.await.unwrap();
+        adder.await.unwrap();
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(60), race)
+        .await
+        .expect("adding lines while the files reload deadlocked");
+}

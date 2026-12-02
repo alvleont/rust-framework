@@ -781,16 +781,14 @@ impl Translations {
 
     fn extend(&self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
         let lines: Vec<(String, String)> = lines.into_iter().collect();
-        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
-        added.extend(
+        // Like `refresh`, take the files' lock before `added`, so the two never wait on each other.
+        let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).extend(
             lines
                 .iter()
                 .map(|(text, line)| (locale.to_owned(), text.clone(), line.clone())),
         );
-        self.files
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(locale, lines);
+        files.extend(locale, lines);
     }
 
     /// In debug mode, reads the files again when one was added, removed, or changed since they
@@ -805,6 +803,10 @@ impl Translations {
         }
 
         let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
+        // Another lookup may have read the files while this one waited for the lock.
+        if files.stamps == stamps {
+            return;
+        }
         match self.source.read() {
             Ok(mut read) => {
                 for (locale, text, line) in self.added.lock().unwrap_or_else(PoisonError::into_inner).iter() {
