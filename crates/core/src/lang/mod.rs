@@ -721,8 +721,9 @@ impl fmt::Debug for Handlers {
 #[derive(Debug, Default)]
 pub struct Translations {
     files: RwLock<Files>,
-    /// The lines [`add_lines`] added, which a reload keeps.
-    added: Mutex<Vec<(String, String, String)>>,
+    /// The lines [`add_lines`] added, which a reload keeps: the locale and line of each normalized
+    /// locale and text, so adding a line again replaces it.
+    added: Mutex<HashMap<(String, String), (String, String)>>,
     source: Source,
     handlers: Handlers,
 }
@@ -786,7 +787,7 @@ impl Translations {
         self.added.lock().unwrap_or_else(PoisonError::into_inner).extend(
             lines
                 .iter()
-                .map(|(text, line)| (locale.to_owned(), text.clone(), line.clone())),
+                .map(|(text, line)| ((normalize(locale), text.clone()), (locale.to_owned(), line.clone()))),
         );
         files.extend(locale, lines);
     }
@@ -809,7 +810,7 @@ impl Translations {
         }
         match self.source.read() {
             Ok(mut read) => {
-                for (locale, text, line) in self.added.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+                for ((_, text), (locale, line)) in self.added.lock().unwrap_or_else(PoisonError::into_inner).iter() {
                     read.extend(locale, [(text.clone(), line.clone())]);
                 }
                 *files = read;
@@ -1084,6 +1085,16 @@ mod tests {
             "At 10:30, :name_full"
         );
         assert_eq!(replaced("Ratio 2:", &[("name", "x")]), "Ratio 2:");
+    }
+
+    #[test]
+    fn adding_the_same_line_again_keeps_one() {
+        let translations = Translations::default();
+        translations.extend("es", [("Dashboard".to_owned(), "Tablero".to_owned())]);
+        translations.extend("ES", [("Dashboard".to_owned(), "Panel".to_owned())]);
+
+        assert_eq!(translations.added.lock().unwrap().len(), 1);
+        assert_eq!(translations.find("es", "Dashboard").as_deref(), Some("Panel"));
     }
 
     #[test]
