@@ -1232,3 +1232,26 @@ async fn an_empty_short_key_is_an_empty_line() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn the_missing_translation_handler_doesnt_call_itself() {
+    let root = root("missing-recursion", &[]);
+    let calls = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = std::sync::Arc::clone(&calls);
+
+    configure(&root)
+        .with_services(move |app| {
+            app.handle_missing_translations_using(move |text, _| {
+                recorded.lock().unwrap().push(text.to_owned());
+
+                Some(format!("[{}]", lang::get!("Also missing")))
+            });
+        })
+        .create()
+        .scope(async || {
+            assert_eq!(lang::get!("Missing"), "[Also missing]");
+        })
+        .await;
+
+    assert_eq!(*calls.lock().unwrap(), ["Missing"]);
+}
