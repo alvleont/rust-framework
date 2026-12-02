@@ -774,3 +774,17 @@ async fn packages_translate_their_text_without_adding_languages_to_the_applicati
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
+    let root = root("not-a-directory", &[("lang", "")]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(lang::get!("Dashboard"), "Dashboard");
+        })
+        .await;
+}

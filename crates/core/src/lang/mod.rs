@@ -731,7 +731,14 @@ impl Translations {
 
         let entries = match std::fs::read_dir(directory) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(translations),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(translations);
+            }
             Err(error) => return Err(format!("`{}` can't be read: {error}", directory.display())),
         };
         let mut paths: Vec<_> = entries
