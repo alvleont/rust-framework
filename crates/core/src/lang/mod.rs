@@ -858,7 +858,9 @@ impl Source {
             ..Files::default()
         };
         for package in &self.packages {
-            for (path, _) in package.files() {
+            let mut paths: Vec<&str> = package.files().map(|(path, _)| path).collect();
+            paths.sort_by_key(|path| (!path.contains('/'), *path));
+            for path in paths {
                 if let Some(locale) = json_locale(path)
                     && let Some(bytes) = package.read(path, self.debug)
                 {
@@ -868,39 +870,35 @@ impl Source {
         }
 
         for path in self.application_files()? {
-            let Some(locale) = path.file_name().and_then(|name| name.to_str()).and_then(json_locale) else {
+            let Some(relative) = path.strip_prefix(&self.directory).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            let relative = relative.replace('\\', "/");
+            let Some(locale) = json_locale(&relative) else {
                 continue;
             };
             let bytes = std::fs::read(&path).map_err(|error| format!("`{}` can't be read: {error}", path.display()))?;
             files.add(locale, &bytes, &path)?;
-            files.application.push(locale.to_owned());
+            if !files.application.iter().any(|known| same_locale(known, locale)) {
+                files.application.push(locale.to_owned());
+            }
         }
 
         Ok(files)
     }
 
-    /// The files in the application's `lang` directory, in order.
+    /// The JSON files in the application's `lang` directory, in the order they're read: each
+    /// language's directory, such as `lang/es/orders.json`, then the files beside them, such as
+    /// `lang/es.json`, so `lang/es.json` wins when both translate a text.
     fn application_files(&self) -> Result<Vec<PathBuf>, String> {
-        let entries = match std::fs::read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(Vec::new());
-            }
-            Err(error) => return Err(format!("`{}` can't be read: {error}", self.directory.display())),
-        };
-        let mut paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .collect();
-        paths.sort();
+        let paths = entries(&self.directory)?;
+        let mut files = Vec::new();
+        for directory in paths.iter().filter(|path| path.is_dir()) {
+            files.extend(entries(directory)?.into_iter().filter(|path| path.is_file()));
+        }
+        files.extend(paths.into_iter().filter(|path| path.is_file()));
 
-        Ok(paths)
+        Ok(files)
     }
 
     /// The size and modification time of each file that [`read`](Self::read) reads from disk.
@@ -929,10 +927,35 @@ impl Source {
     }
 }
 
-/// The locale a top-level JSON file holds, such as `es` for `es.json`.
+/// The entries of a directory, sorted, or none when it doesn't exist.
+fn entries(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(format!("`{}` can't be read: {error}", directory.display())),
+    };
+    let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+    paths.sort();
+
+    Ok(paths)
+}
+
+/// The locale a JSON file holds: `es` for `es.json`, and for each file in `es/`, such as
+/// `es/orders.json`.
 fn json_locale(path: &str) -> Option<&str> {
-    path.strip_suffix(".json")
-        .filter(|locale| !locale.is_empty() && !locale.starts_with('.') && !locale.contains(['/', '\\']))
+    let valid = |name: &str| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
+    let path = path.strip_suffix(".json")?;
+    match path.split_once('/') {
+        None => Some(path).filter(|locale| valid(locale)),
+        Some((locale, file)) => Some(locale).filter(|locale| valid(locale) && valid(file)),
+    }
 }
 
 #[cfg(test)]
@@ -981,7 +1004,9 @@ mod tests {
     fn json_locale_reads_top_level_json_files() {
         assert_eq!(json_locale("es.json"), Some("es"));
         assert_eq!(json_locale("pt_BR.json"), Some("pt_BR"));
-        assert_eq!(json_locale("es/validation.json"), None);
+        assert_eq!(json_locale("es/orders.json"), Some("es"));
+        assert_eq!(json_locale("es/orders/shipping.json"), None);
+        assert_eq!(json_locale("es/.json"), None);
         assert_eq!(json_locale(".json"), None);
         assert_eq!(json_locale("es.php"), None);
     }

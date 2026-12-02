@@ -953,6 +953,65 @@ fn files(directory: &Path, extension: &str) -> Vec<std::path::PathBuf> {
 }
 
 #[tokio::test]
+async fn a_language_may_be_split_across_files_in_its_directory() {
+    let root = root(
+        "directories",
+        &[
+            ("lang/es.json", r#"{"Dashboard": "Tablero"}"#),
+            (
+                "lang/es/billing.json",
+                r#"{"Invoice": "Factura", "Dashboard": "Panel de facturas", "Total": "Total a pagar"}"#,
+            ),
+            (
+                "lang/es/orders.json",
+                r#"{"Order": "Pedido", "Total": "Total del pedido"}"#,
+            ),
+            ("lang/de/orders.json", r#"{"Order": "Bestellung"}"#),
+        ],
+    );
+    let app = configure(&root)
+        .with_services(|app| {
+            app.translations(laravel::embed!("tests/fixtures/package/lang"));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/locale", async |request: Request| request.preferred_locale());
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        lang::set_locale("es");
+        assert_eq!(lang::get!("Invoice"), "Factura");
+        assert_eq!(lang::get!("Order"), "Pedido");
+        assert_eq!(lang::get!("Dashboard"), "Tablero", "lang/es.json wins over lang/es/");
+        assert_eq!(lang::get!("Total"), "Total del pedido", "the file that sorts last wins");
+        assert_eq!(lang::get!("Settings"), "Ajustes", "the package fills the gaps");
+
+        lang::set_locale("de");
+        assert_eq!(lang::get!("Order"), "Bestellung");
+    })
+    .await;
+
+    assert_eq!(
+        app.get("/locale").header("accept-language", "de").await.text(),
+        "de",
+        "a language with only a directory is one the application speaks"
+    );
+}
+
+#[test]
+fn an_invalid_file_in_a_language_directory_stops_the_application() {
+    let root = root("invalid-directory", &[("lang/es/orders.json", r#"{"Order": 1}"#)]);
+
+    let Err(StartupError::Translations(error)) = configure(&root).try_create() else {
+        panic!("the application started");
+    };
+
+    assert!(error.contains("orders.json"), "{error}");
+}
+
+#[tokio::test]
 async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
     let root = root("not-a-directory", &[("lang", "")]);
 

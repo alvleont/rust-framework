@@ -64,6 +64,18 @@ Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json`
 }
 ```
 
+A language's translations may also be split across files in a directory named after the language, such as `lang/es/orders.json` and `lang/es/billing.json`, each holding the same kind of object. Laravel reads every JSON file in the directory into that language. With one file per feature, developers working on different features in parallel each edit their own file, and their branches don't conflict over a shared `lang/es.json` when they merge:
+
+```text
+lang/
+    es.json
+    es/
+        billing.json
+        orders.json
+```
+
+When two files translate the same text, `lang/es.json` wins over the files in `lang/es/`, and among those, the file whose name sorts last wins.
+
 When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json` and `zh_Hant_TW` reads `zh_Hant.json` then `zh.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
 Laravel reads the files when your application starts. A file that isn't a JSON object of strings stops the application from starting, with an error naming the file. In debug mode, Laravel reads the files again when one changes, so an edit shows on the next request, and a file that an edit breaks logs that error and keeps the earlier translations. Outside debug mode, restart the application after you edit the files.
