@@ -1062,7 +1062,7 @@ async fn short_keys_read_the_files_in_a_languages_directory() {
             assert_eq!(lang::get!("orders.status.lost"), "Perdu", "short keys fall back too");
             assert_eq!(lang::get!("orders.unknown"), "orders.unknown");
             assert_eq!(lang::get!("orders.lines"), "orders.lines", "an object isn't a line");
-            assert_eq!(lang::get!("orders.empty"), "orders.empty");
+            assert_eq!(lang::get!("orders.empty"), "", "an empty short key is an empty line");
             assert_eq!(lang::get!("Your order has shipped."), "Your order has shipped.");
             assert_eq!(
                 lang::get!("orders.welcome", name = "taylor"),
@@ -1217,4 +1217,18 @@ async fn short_key_files_dont_translate_text() {
         json!(["Elige un size."]),
         "a short key file doesn't rename the field"
     );
+}
+
+#[tokio::test]
+async fn an_empty_short_key_is_an_empty_line() {
+    let root = root("empty-short-key", &[("lang/es/orders.json", r#"{"note": ""}"#)]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(lang::get!("orders.note"), "");
+        })
+        .await;
 }

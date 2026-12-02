@@ -560,11 +560,13 @@ fn lookup(context: &Context, text: &str, locale: &str, fallback: bool) -> Option
     }
 
     locales.into_iter().find_map(|locale| {
-        let line = translations
-            .find(&locale, text)
-            .or_else(|| translations.short(&locale, text))?;
-        // An empty translation stops the lookup and shows the text, as in Laravel Classic.
-        let line = if line.is_empty() { text.to_owned() } else { line };
+        // An empty text translation stops the lookup and shows the text, while an empty short key
+        // is an empty line, as in Laravel Classic.
+        let line = match translations.find(&locale, text) {
+            Some(line) if line.is_empty() => text.to_owned(),
+            Some(line) => line,
+            None => translations.short(&locale, text)?,
+        };
 
         Some((locale, line))
     })
