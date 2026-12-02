@@ -1308,3 +1308,46 @@ async fn a_spawned_task_shares_its_requests_language() {
         })
         .await;
 }
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+#[expect(dead_code, reason = "only validation is exercised")]
+struct Gift {
+    #[validate(label = "gift")]
+    gift: Option<bool>,
+    #[validate(required_if("gift", true), label = "message")]
+    message: Option<String>,
+}
+
+#[tokio::test]
+async fn validation_values_of_booleans_use_classics_keys() {
+    let root = root(
+        "validation-booleans",
+        &[
+            (
+                "lang/es.json",
+                r#"{"The :attribute field is required when :other is :value.": ":attribute cuando :other es :value."}"#,
+            ),
+            ("lang/es/validation.json", r#"{"values": {"gift": {"1": "sí"}}}"#),
+        ],
+    );
+    let app = configure(&root)
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/gifts", async |request: Request| -> laravel::Result<&'static str> {
+                    lang::set_locale("es");
+                    request.validate::<Gift>().await?;
+
+                    Ok("sent")
+                });
+            });
+        })
+        .create();
+
+    let response = app.post("/api/gifts").json(json!({"gift": true})).await;
+
+    assert_eq!(
+        response.json()["errors"]["message"],
+        json!(["message cuando gift es sí."])
+    );
+}
