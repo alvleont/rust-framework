@@ -520,6 +520,16 @@ pub fn translate(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// The translation of `key` in the current or fallback language, without the missing
+/// translation handler, as validation reads the `validation.values` short keys.
+#[doc(hidden)]
+#[must_use]
+pub fn find_line(key: &str) -> Option<String> {
+    let context = Context::current()?;
+
+    lookup(&context, key, &current(&context), true).map(|(_, line)| line)
+}
+
 fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
     line(context, text, &current(context)).map_or(Cow::Borrowed(text), Cow::Owned)
 }

@@ -1110,6 +1110,31 @@ fn a_directory_file_with_a_value_that_isnt_text_stops_the_application() {
 }
 
 #[tokio::test]
+async fn validation_values_are_translated_through_short_keys() {
+    let root = root(
+        "validation-values",
+        &[
+            SPANISH,
+            (
+                "lang/es/validation.json",
+                r#"{"values": {"delivery": {"ship": "envío a domicilio"}}}"#,
+            ),
+        ],
+    );
+
+    let response = shop(&root)
+        .post("/api/orders")
+        .header("accept-language", "es")
+        .json(json!({"email": "taylor@example.com", "size": "m", "delivery": "ship"}))
+        .await;
+
+    assert_eq!(
+        response.json()["errors"]["address"],
+        json!(["El campo dirección de envío es obligatorio cuando método de entrega es envío a domicilio."])
+    );
+}
+
+#[tokio::test]
 async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
     let root = root("not-a-directory", &[("lang", "")]);
 

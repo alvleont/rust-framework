@@ -148,6 +148,14 @@ pub(super) fn display_name(path: &str) -> String {
     }
 }
 
+/// The value of `attribute` as a message shows it: the `validation.values.{attribute}.{value}`
+/// short key's translation when a file has one, as in Laravel Classic, or else the value.
+pub(super) fn displayable_value(attribute: &str, value: &Value) -> String {
+    let text = display_value(value);
+
+    lang::find_line(&format!("validation.values.{attribute}.{text}")).unwrap_or(text)
+}
+
 pub(super) fn display_value(value: &Value) -> String {
     match value {
         Value::Null => "empty".to_owned(),
