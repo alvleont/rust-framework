@@ -8,6 +8,10 @@
     - [Pluralization](#pluralization)
     - [Translating in templates](#translating-in-templates)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
+- [Checking and adding translations](#checking-and-adding-translations)
+    - [Translating into another language](#translating-into-another-language)
+    - [Adding translations at runtime](#adding-translations-at-runtime)
+    - [Handling missing translations](#handling-missing-translations)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
 - [Package translations](#package-translations)
@@ -186,7 +190,73 @@ Then append it to the global middleware in `src/app.rs`, so it runs on every req
 })
 ```
 
-If your users pick a language in their settings, set that language instead, such as from a `locale` column on your `users` table. To read the current language, such as for the `lang` attribute of your page's `<html>` tag, call `lang::locale()`.
+If your users pick a language in their settings, set that language instead, such as from a `locale` column on your `users` table. To read the current language, such as for the `lang` attribute of your page's `<html>` tag, call `lang::locale()`. To check it, call `lang::is_locale`:
+
+```rust
+if lang::is_locale("es") {
+    // ...
+}
+```
+
+`lang::fallback()` returns the fallback language, and `lang::set_fallback` changes it for the rest of the request, command, or job.
+
+<a name="checking-and-adding-translations"></a>
+## Checking and adding translations
+
+`lang::has` tells you whether a text has a translation in the current language or the fallback language, and `lang::has_for_locale` whether it has one in a given language, without the fallback:
+
+```rust
+if lang::has("Your order has shipped.") {
+    // ...
+}
+
+if lang::has_for_locale("Your order has shipped.", "es") {
+    // ...
+}
+```
+
+A translation that repeats the text doesn't count, unless it is in the current language's own file.
+
+<a name="translating-into-another-language"></a>
+### Translating into another language
+
+`lang::get_for_locale!` and `lang::choice_for_locale!` translate into the language you give them, without changing the current language:
+
+```rust
+let subject = lang::get_for_locale!("es", "Welcome back, :name!", name = user.name);
+
+let apples = lang::choice_for_locale!("es", "There is one apple|There are many apples", 10);
+```
+
+<a name="adding-translations-at-runtime"></a>
+### Adding translations at runtime
+
+Translations can also come from somewhere other than your files, such as a table where an administrator edits your application's wording. `lang::add_lines` adds translations to a language while your application runs. They replace the files' translations of the same text and apply to every request from then on:
+
+```rust
+lang::add_lines("es", [("Dashboard", "Panel")]);
+```
+
+<a name="handling-missing-translations"></a>
+### Handling missing translations
+
+To log text that has no translation, or to translate it some other way, register a callback in a service provider. It receives the text and the current language when no language translates the text, and returns the line to use, or `None` to keep the text as written. Laravel fills in placeholders after the callback, and text that the callback translates itself doesn't call it again:
+
+```rust
+use laravel::container::Registrar;
+
+fn register(&self, app: &mut Registrar) {
+    app.handle_missing_translations_using(|text, locale| {
+        tracing::warn!(text, locale, "missing translation");
+
+        None
+    });
+}
+```
+
+`lang::has` and `lang::has_for_locale` don't call the callback.
+
+Laravel looks for a translation in the current language, then the language without its region, then the fallback language and its own language without the region. To change that order, register a callback with `app.determine_translation_locales_using`. It receives the languages in that order and returns the ones to look in.
 
 <a name="validation-messages"></a>
 ## Validation messages

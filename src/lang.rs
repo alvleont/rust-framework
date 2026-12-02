@@ -16,4 +16,7 @@
 //! See [Localization](https://github.com/laravel/rust-framework/blob/0.x/docs/localization.md).
 
 pub(crate) use laravel_core::lang::*;
-pub use laravel_core::lang::{Count, choice, get, locale, set_locale};
+pub use laravel_core::lang::{
+    Count, add_lines, choice, choice_for_locale, fallback, get, get_for_locale, has, has_for_locale, is_locale, locale,
+    set_fallback, set_locale,
+};

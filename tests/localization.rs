@@ -407,3 +407,160 @@ async fn templates_choose_forms_for_numbers_and_lists() {
         "Hay una manzana, Hay 2, hace &lt;b&gt;2&lt;/b&gt; minutos"
     );
 }
+
+#[tokio::test]
+async fn translations_can_be_checked_and_read_in_another_locale() {
+    let root = root(
+        "for-locale",
+        &[
+            SPANISH,
+            FRENCH,
+            ("lang/en.json", r#"{"Settings": "Settings"}"#),
+            PLURALS[1],
+        ],
+    );
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert!(lang::is_locale("en"));
+            assert!(lang::is_locale("EN"));
+            assert_eq!(lang::fallback(), "fr");
+
+            assert!(lang::has("Settings"), "the current language's own file has it");
+            assert!(lang::has("Dashboard"), "the fallback language has it");
+            assert!(!lang::has("Not translated anywhere"));
+            assert!(!lang::has_for_locale("Dashboard", "en"));
+            assert!(lang::has_for_locale("Dashboard", "fr"));
+            assert!(lang::has_for_locale("Previous", "es"));
+            assert!(
+                !lang::has_for_locale("Settings", "es"),
+                "has_for_locale skips the fallback"
+            );
+
+            assert_eq!(
+                lang::get_for_locale!("es", "Welcome back, :name!", name = "Taylor"),
+                "¡Bienvenido de nuevo, Taylor!"
+            );
+            assert_eq!(lang::get_for_locale!("es", "Settings"), "Paramètres");
+            assert_eq!(lang::choice_for_locale!("ru", "file|files", 5), "файлов");
+            assert_eq!(lang::locale(), "en", "the current language doesn't change");
+
+            lang::set_fallback("es");
+            assert_eq!(lang::fallback(), "es");
+            assert_eq!(lang::get!("Previous"), "Anterior");
+            assert_eq!(lang::get!("Settings"), "Settings");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lines_can_be_added_while_the_application_runs() {
+    let root = root("add-lines", &[SPANISH]);
+    let app = configure(&root).create();
+
+    app.scope(async || {
+        lang::set_locale("es");
+        lang::add_lines("es", [("Dashboard", "Panel"), ("Previous", "Atrás")]);
+        lang::add_lines("de", [("Dashboard", "Übersicht")]);
+
+        assert_eq!(lang::get!("Dashboard"), "Panel");
+        assert_eq!(lang::get!("Previous"), "Atrás", "added lines replace the files'");
+    })
+    .await;
+
+    app.scope(async || {
+        lang::set_locale("de");
+        assert_eq!(
+            lang::get!("Dashboard"),
+            "Übersicht",
+            "other requests see the added lines"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_translations_go_through_the_handler() {
+    let root = root("missing", &[SPANISH]);
+    let missing = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = std::sync::Arc::clone(&missing);
+
+    configure(&root)
+        .with_services(move |app| {
+            app.handle_missing_translations_using(move |text, locale| {
+                recorded.lock().unwrap().push(format!("{locale}: {text}"));
+
+                (text == "Hello :name").then(|| lang::get!("Welcome back, :name!"))
+            });
+        })
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(
+                lang::get!("Hello :name", name = "Taylor"),
+                "¡Bienvenido de nuevo, Taylor!"
+            );
+            assert_eq!(lang::get!("Untranslated"), "Untranslated");
+            assert_eq!(lang::get!("Previous"), "Anterior");
+            assert!(!lang::has("Untranslated"), "has doesn't call the handler");
+            assert_eq!(lang::choice!("apple|apples", 2), "apples");
+        })
+        .await;
+
+    assert_eq!(
+        *missing.lock().unwrap(),
+        ["es: Hello :name", "es: Untranslated", "es: apple|apples"]
+    );
+}
+
+#[tokio::test]
+async fn the_lookup_order_can_be_changed() {
+    let root = root("lookup-order", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .with_services(|app| {
+            app.determine_translation_locales_using(|mut locales| {
+                locales.reverse();
+                locales
+            });
+        })
+        .create()
+        .scope(async || {
+            lang::set_locale("fr");
+            lang::set_fallback("es");
+            lang::add_lines("es", [("Dashboard", "Tablero")]);
+
+            assert_eq!(lang::get!("Dashboard"), "Tablero", "Spanish comes first");
+            assert_eq!(lang::get!("Settings"), "Paramètres");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn replacements_are_atomic_and_match_whole_names() {
+    let root = root(
+        "replacements",
+        &[(
+            "lang/en.json",
+            r#"{"Hello :foo!": "Hello :foo!", "foo :i:c :u": "bar :i:c :u", "x :foo :foobar": "y :foobar :foo"}"#,
+        )],
+    );
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert_eq!(
+                lang::get!("Hello :foo!", foo = "baz:bar", bar = "abcdef"),
+                "Hello baz:bar!"
+            );
+            assert_eq!(
+                lang::get!("foo :i:c :u", i = "one", c = "two", u = "three"),
+                "bar onetwo three"
+            );
+            assert_eq!(lang::get!("x :foo :foobar", foo = "a", foobar = "b"), "y b a");
+            assert_eq!(lang::get!("<b>:foo</b>", foo = "x"), "<b>x</b>");
+        })
+        .await;
+}

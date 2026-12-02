@@ -2,8 +2,9 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
@@ -53,6 +54,36 @@ macro_rules! __lang_get {
 #[doc(inline)]
 pub use crate::__lang_get as get;
 
+/// Translates `text` into `locale` instead of the current language, as [`get!`] does otherwise.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let greeting = lang::get_for_locale!("es", "Welcome back, :name!", name = "Taylor");
+/// ```
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __lang_get_for_locale {
+    ($locale:expr, $text:expr $(,)?) => {
+        $crate::lang::__translate_for(::std::panic::Location::caller(), &$locale, $text, &[])
+    };
+    ($locale:expr, $text:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::lang::__translate_for(
+            ::std::panic::Location::caller(),
+            &$locale,
+            $text,
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
+        )
+    };
+}
+
+#[doc(inline)]
+pub use crate::__lang_get_for_locale as get_for_locale;
+
 #[doc(hidden)]
 pub fn __translate(
     caller: &'static std::panic::Location<'static>,
@@ -62,6 +93,20 @@ pub fn __translate(
     let context = Context::expect_for("lang::get!", caller);
 
     replace(&find(&context, text.as_ref()), replacements)
+}
+
+#[doc(hidden)]
+pub fn __translate_for(
+    caller: &'static std::panic::Location<'static>,
+    locale: &dyn AsRef<str>,
+    text: impl AsRef<str>,
+    replacements: &[(&str, String)],
+) -> String {
+    let context = Context::expect_for("lang::get_for_locale!", caller);
+    let text = text.as_ref();
+    let line = line(&context, text, locale.as_ref()).unwrap_or_else(|| text.to_owned());
+
+    replace(&line, replacements)
 }
 
 /// Translates `text` into the current language, choosing its form for `count`.
@@ -90,6 +135,7 @@ macro_rules! __lang_choice {
     ($text:expr, $count:expr $(,)?) => {
         $crate::lang::__choice(
             ::std::panic::Location::caller(),
+            ::std::option::Option::None,
             $text,
             $crate::lang::Count::__number(&$count),
             &[],
@@ -98,6 +144,7 @@ macro_rules! __lang_choice {
     ($text:expr, $count:expr, $($name:ident = $value:expr),+ $(,)?) => {
         $crate::lang::__choice(
             ::std::panic::Location::caller(),
+            ::std::option::Option::None,
             $text,
             $crate::lang::Count::__number(&$count),
             &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
@@ -108,15 +155,55 @@ macro_rules! __lang_choice {
 #[doc(inline)]
 pub use crate::__lang_choice as choice;
 
+/// Translates `text` into `locale` and chooses its form for `count`, as [`choice!`] does in the
+/// current language.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let apples = lang::choice_for_locale!("es", "There is one apple|There are many apples", 10);
+/// ```
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __lang_choice_for_locale {
+    ($locale:expr, $text:expr, $count:expr $(,)?) => {
+        $crate::lang::__choice(
+            ::std::panic::Location::caller(),
+            ::std::option::Option::Some(&$locale),
+            $text,
+            $crate::lang::Count::__number(&$count),
+            &[],
+        )
+    };
+    ($locale:expr, $text:expr, $count:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::lang::__choice(
+            ::std::panic::Location::caller(),
+            ::std::option::Option::Some(&$locale),
+            $text,
+            $crate::lang::Count::__number(&$count),
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
+        )
+    };
+}
+
+#[doc(inline)]
+pub use crate::__lang_choice_for_locale as choice_for_locale;
+
 #[doc(hidden)]
 pub fn __choice(
     caller: &'static std::panic::Location<'static>,
+    locale: Option<&dyn AsRef<str>>,
     text: impl AsRef<str>,
     count: Number,
     replacements: &[(&str, String)],
 ) -> String {
     let context = Context::expect_for("lang::choice!", caller);
-    let (line, locale) = line_for_choice(&context, text.as_ref());
+    let locale = locale.map_or_else(|| current(&context), |locale| locale.as_ref().to_owned());
+    let (line, locale) = line_for_choice(&context, text.as_ref(), &locale);
 
     choose_and_replace(&line, &locale, count, replacements)
 }
@@ -128,7 +215,7 @@ pub fn __choice(
 pub fn pluralize(text: &str, count: Number, replacements: &[(&str, String)]) -> String {
     let (line, locale) = Context::current().map_or_else(
         || (text.to_owned(), "en".to_owned()),
-        |context| line_for_choice(&context, text),
+        |context| line_for_choice(&context, text, &current(&context)),
     );
 
     choose_and_replace(&line, &locale, count, replacements)
@@ -146,13 +233,15 @@ fn choose_and_replace(line: &str, locale: &str, count: Number, replacements: &[(
 }
 
 /// The translation of `text` and the locale whose plural rule chooses its form: the locale whose
-/// file translates it, or the fallback locale when the current locale has no translation, as in
-/// Laravel Classic.
-fn line_for_choice(context: &Context, text: &str) -> (String, String) {
-    let config = &context.config().app;
-    match lookup(context, text) {
+/// file translates it, or the fallback locale when `locale` has no translation, as in Laravel
+/// Classic.
+fn line_for_choice(context: &Context, text: &str, locale: &str) -> (String, String) {
+    match lookup(context, text, locale, true) {
         Some((locale, line)) => (line, locale),
-        None => (text.to_owned(), config.fallback_locale.clone()),
+        None => (
+            missing(context, text, locale).unwrap_or_else(|| text.to_owned()),
+            fallback_of(context),
+        ),
     }
 }
 
@@ -164,9 +253,7 @@ fn line_for_choice(context: &Context, text: &str) -> (String, String) {
 #[track_caller]
 #[must_use]
 pub fn locale() -> String {
-    let context = Context::expect("lang::locale");
-
-    chosen(&context).map_or_else(|| context.config().app.locale.clone(), |locale| locale.to_string())
+    current(&Context::expect("lang::locale"))
 }
 
 /// Sets the language of the current request, command, or job, such as `es` or `pt_BR`.
@@ -180,6 +267,113 @@ pub fn locale() -> String {
 #[track_caller]
 pub fn set_locale(locale: impl Into<String>) {
     choose(&Context::expect("lang::set_locale"), locale.into());
+}
+
+/// Returns the language used when the current language has no translation for a text: the one
+/// [`set_fallback`] chose, or `APP_FALLBACK_LOCALE`.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn fallback() -> String {
+    fallback_of(&Context::expect("lang::fallback"))
+}
+
+/// Sets the fallback language of the current request, command, or job.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+pub fn set_fallback(locale: impl Into<String>) {
+    *Context::expect("lang::set_fallback")
+        .local::<ChosenFallback>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(locale.into().into());
+}
+
+/// Whether the current language is `locale`, ignoring case and `-` versus `_`.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn is_locale(locale: &str) -> bool {
+    same_locale(&current(&Context::expect("lang::is_locale")), locale)
+}
+
+/// Whether `text` has a translation in the current language or the fallback language.
+///
+/// A translation that only repeats the text doesn't count, unless the current language's own
+/// file has it, as in Laravel Classic.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn has(text: &str) -> bool {
+    let context = Context::expect("lang::has");
+    let locale = current(&context);
+
+    exists(&context, text, &locale, true)
+}
+
+/// Whether `text` has a translation in `locale`, without looking in the fallback language.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn has_for_locale(text: &str, locale: &str) -> bool {
+    exists(&Context::expect("lang::has_for_locale"), text, locale, false)
+}
+
+/// Adds translations to `locale` while the application runs, such as ones an administrator
+/// edits. They replace the files' translations of the same text.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// lang::add_lines("es", [("Dashboard", "Panel")]);
+/// ```
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+pub fn add_lines<K: Into<String>, V: Into<String>>(locale: &str, lines: impl IntoIterator<Item = (K, V)>) {
+    Context::expect("lang::add_lines")
+        .part::<Translations>()
+        .extend(locale, lines.into_iter().map(|(text, line)| (text.into(), line.into())));
+}
+
+fn exists(context: &Context, text: &str, locale: &str, fallback: bool) -> bool {
+    if context.part::<Translations>().find(locale, text).is_some() {
+        return true;
+    }
+
+    lookup(context, text, locale, fallback).is_some_and(|(_, line)| line != text)
+}
+
+/// The current language: the one [`set_locale`] chose, or `APP_LOCALE`.
+fn current(context: &Context) -> String {
+    chosen(context).map_or_else(|| context.config().app.locale.clone(), |locale| locale.to_string())
+}
+
+fn fallback_of(context: &Context) -> String {
+    context
+        .local::<ChosenFallback>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        .map_or_else(|| context.config().app.fallback_locale.clone(), str::to_owned)
 }
 
 /// Sets the language of `context`, as a queued job does with the language it was queued in.
@@ -212,8 +406,8 @@ pub fn locales(context: &Context) -> Vec<String> {
     let mut others: Vec<String> = context
         .part::<Translations>()
         .locales()
+        .into_iter()
         .filter(|locale| !same_locale(locale, default))
-        .map(str::to_owned)
         .collect();
     others.sort();
 
@@ -252,25 +446,56 @@ pub fn translate(text: &str) -> Cow<'_, str> {
 }
 
 fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
-    lookup(context, text).map_or(Cow::Borrowed(text), |(_, translated)| Cow::Owned(translated))
+    line(context, text, &current(context)).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
-/// The first translation of `text` among the current locale's candidates, with the locale it was
-/// found in.
-fn lookup(context: &Context, text: &str) -> Option<(String, String)> {
+/// The translation of `text` in `locale` or the fallback language, or else the one the missing
+/// translation handler gives.
+fn line(context: &Context, text: &str, locale: &str) -> Option<String> {
+    lookup(context, text, locale, true)
+        .map(|(_, line)| line)
+        .or_else(|| missing(context, text, locale))
+}
+
+/// The first translation of `text` among `locale`'s candidates, and with `fallback` the fallback
+/// language's, with the locale it was found in.
+fn lookup(context: &Context, text: &str, locale: &str, fallback: bool) -> Option<(String, String)> {
     let translations = context.part::<Translations>();
     if translations.is_empty() {
         return None;
     }
-    let config = &context.config().app;
-    let chosen = chosen(context);
-    let locale = chosen.as_deref().unwrap_or(&config.locale);
+    let fallback = fallback.then(|| fallback_of(context));
+    let mut locales: Vec<String> = candidates(locale, fallback.as_deref().unwrap_or(locale))
+        .map(str::to_owned)
+        .collect();
+    if fallback.is_some()
+        && let Some(determine) = &translations.handlers.locales
+    {
+        locales = determine(locales);
+    }
 
-    candidates(locale, &config.fallback_locale).find_map(|locale| {
-        translations
-            .find(locale, text)
-            .map(|translated| (locale.to_owned(), translated.to_owned()))
-    })
+    locales
+        .into_iter()
+        .find_map(|locale| translations.find(&locale, text).map(|line| (locale, line)))
+}
+
+thread_local! {
+    /// Whether the missing translation handler is running, so text it translates doesn't call it
+    /// again.
+    static HANDLING_MISSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The line the missing translation handler gives for `text`, if one is registered.
+fn missing(context: &Context, text: &str, locale: &str) -> Option<String> {
+    let handler = context.part::<Translations>().handlers.missing.clone()?;
+    if HANDLING_MISSING.get() {
+        return None;
+    }
+    HANDLING_MISSING.set(true);
+    let line = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(text, locale)));
+    HANDLING_MISSING.set(false);
+
+    line.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// The languages to look in, in order: the locale, its language without the region (`pt` for
@@ -358,12 +583,49 @@ fn capitalize(text: &str) -> String {
 #[derive(Default)]
 struct Chosen(Mutex<Option<Arc<str>>>);
 
+#[derive(Default)]
+struct ChosenFallback(Mutex<Option<Arc<str>>>);
+
+type MissingHandler = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+type LocalesHandler = Arc<dyn Fn(Vec<String>) -> Vec<String> + Send + Sync>;
+
+/// The callbacks a service provider registers to change how text is translated.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct Handlers {
+    missing: Option<MissingHandler>,
+    locales: Option<LocalesHandler>,
+}
+
+impl Handlers {
+    /// Gives the line for a text that no language translates, from the text and the locale.
+    pub fn missing(&mut self, handler: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static) {
+        self.missing = Some(Arc::new(handler));
+    }
+
+    /// Orders the locales a text is looked up in, from the default order.
+    pub fn locales(&mut self, handler: impl Fn(Vec<String>) -> Vec<String> + Send + Sync + 'static) {
+        self.locales = Some(Arc::new(handler));
+    }
+}
+
+impl fmt::Debug for Handlers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Handlers")
+            .field("missing", &self.missing.is_some())
+            .field("locales", &self.locales.is_some())
+            .finish()
+    }
+}
+
 /// Every language's translations, from the application's `lang` directory and its packages.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Translations {
     /// Translations by normalized locale, then by English text.
-    locales: HashMap<String, (String, HashMap<String, String>)>,
+    locales: RwLock<HashMap<String, (String, HashMap<String, String>)>>,
+    handlers: Handlers,
 }
 
 impl Translations {
@@ -407,31 +669,51 @@ impl Translations {
         Ok(translations)
     }
 
+    /// Uses the callbacks a service provider registered.
+    #[must_use]
+    pub fn with_handlers(mut self, handlers: Handlers) -> Self {
+        self.handlers = handlers;
+        self
+    }
+
     fn add(&mut self, locale: &str, bytes: &[u8], path: &Path) -> Result<(), String> {
         let lines: HashMap<String, String> = serde_json::from_slice(bytes)
             .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
-        self.locales
-            .entry(normalize(locale))
-            .or_insert_with(|| (locale.to_owned(), HashMap::new()))
-            .1
-            .extend(lines);
+        self.extend(locale, lines);
 
         Ok(())
     }
 
-    fn is_empty(&self) -> bool {
-        self.locales.is_empty()
-    }
-
-    fn locales(&self) -> impl Iterator<Item = &str> {
-        self.locales.values().map(|(locale, _)| locale.as_str())
-    }
-
-    fn find(&self, locale: &str, text: &str) -> Option<&str> {
+    fn extend(&self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
         self.locales
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(normalize(locale))
+            .or_insert_with(|| (locale.to_owned(), HashMap::new()))
+            .1
+            .extend(lines);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.locales.read().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    fn locales(&self) -> Vec<String> {
+        self.locales
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|(locale, _)| locale.clone())
+            .collect()
+    }
+
+    fn find(&self, locale: &str, text: &str) -> Option<String> {
+        self.locales
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&normalize(locale))
             .and_then(|(_, lines)| lines.get(text))
-            .map(String::as_str)
+            .cloned()
     }
 }
 
