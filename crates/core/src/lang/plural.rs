@@ -18,10 +18,27 @@ use std::fmt;
 /// lang::choice!("There is one apple|There are many apples", 1.5);
 /// lang::choice!("There is one apple|There are many apples", &apples);
 /// ```
-pub trait Count {
+///
+/// It's sealed: other types count through a number or a collection, such as `cart.items.len()`.
+///
+/// ```compile_fail
+/// struct Cart;
+///
+/// impl laravel::lang::Count for Cart {
+///     fn __number(&self) -> laravel::lang::Number {
+///         laravel::lang::Number::Integer(0)
+///     }
+/// }
+/// ```
+pub trait Count: sealed::Sealed {
     /// The number this count stands for.
     #[doc(hidden)]
     fn __number(&self) -> Number;
+}
+
+mod sealed {
+    /// Keeps [`Count`](super::Count) to the types this module implements it for.
+    pub trait Sealed {}
 }
 
 /// An integer or a float, compared with the conditions of a translation the way PHP compares them.
@@ -35,6 +52,8 @@ pub enum Number {
 macro_rules! integer_counts {
     ($($integer:ty),+) => {
         $(
+            impl sealed::Sealed for $integer {}
+
             impl Count for $integer {
                 fn __number(&self) -> Number {
                     Number::Integer(i64::from(*self))
@@ -48,6 +67,8 @@ macro_rules! integer_counts {
 macro_rules! wide_integer_counts {
     ($($integer:ty),+) => {
         $(
+            impl sealed::Sealed for $integer {}
+
             impl Count for $integer {
                 fn __number(&self) -> Number {
                     i64::try_from(*self).map_or_else(|_| Number::Float(*self as f64), Number::Integer)
@@ -60,11 +81,15 @@ macro_rules! wide_integer_counts {
 integer_counts!(i8, i16, i32, i64, u8, u16, u32);
 wide_integer_counts!(i128, isize, u64, u128, usize);
 
+impl sealed::Sealed for f32 {}
+
 impl Count for f32 {
     fn __number(&self) -> Number {
         Number::Float(f64::from(*self))
     }
 }
+
+impl sealed::Sealed for f64 {}
 
 impl Count for f64 {
     fn __number(&self) -> Number {
@@ -75,6 +100,8 @@ impl Count for f64 {
 macro_rules! collection_counts {
     ($($collection:ty => [$($generic:ident),*]),+ $(,)?) => {
         $(
+            impl<$($generic),*> sealed::Sealed for $collection {}
+
             impl<$($generic),*> Count for $collection {
                 fn __number(&self) -> Number {
                     self.len().__number()
@@ -94,17 +121,23 @@ collection_counts!(
     BTreeMap<K, V> => [K, V],
 );
 
+impl<T, const N: usize> sealed::Sealed for [T; N] {}
+
 impl<T, const N: usize> Count for [T; N] {
     fn __number(&self) -> Number {
         N.__number()
     }
 }
 
+impl<T: Count + ?Sized> sealed::Sealed for &T {}
+
 impl<T: Count + ?Sized> Count for &T {
     fn __number(&self) -> Number {
         (**self).__number()
     }
 }
+
+impl sealed::Sealed for Number {}
 
 impl Count for Number {
     fn __number(&self) -> Number {
