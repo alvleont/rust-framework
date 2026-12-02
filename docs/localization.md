@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Configuration](#configuration)
 - [Writing translations](#writing-translations)
+    - [Publishing Laravel's text](#publishing-laravels-text)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
     - [Pluralization](#pluralization)
@@ -66,6 +67,17 @@ Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json`
 When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json` and `zh_Hant_TW` reads `zh_Hant.json` then `zh.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
 Laravel reads the files when your application starts. A file that isn't a JSON object of strings stops the application from starting, with an error naming the file. In debug mode, Laravel reads the files again when one changes, so an edit shows on the next request, and a file that an edit breaks logs that error and keeps the earlier translations. Outside debug mode, restart the application after you edit the files.
+
+<a name="publishing-laravels-text"></a>
+### Publishing Laravel's text
+
+Laravel translates its own text the same way, such as validation messages, the login error, page links, and the password reset and verification emails. To translate it, run the `lang:publish` command with the language. It adds every text Laravel translates to that language's file, with the English text as the value for you to replace:
+
+```shell
+laravel lang:publish es
+```
+
+Translations already in the file stay as they are, so you may run the command again after you upgrade Laravel to add its new text. The `--force` option writes the English text over Laravel's text in the file and leaves your application's own text alone. Without a language, the command writes the file of `APP_LOCALE`.
 
 <a name="translating-text"></a>
 ## Translating text

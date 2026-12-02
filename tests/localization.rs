@@ -9,7 +9,7 @@ use laravel::http::Request;
 use laravel::lang;
 use laravel::queue::{Queueable, job};
 use laravel::routing::Router;
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use laravel::validation::{Field, RuleError, Validate, ValidationRule};
 use serde::Deserialize;
 use serde_json::json;
@@ -821,6 +821,135 @@ async fn files_are_read_once_outside_debug_mode() {
             assert_eq!(lang::get!("Dashboard"), "Tablero");
         })
         .await;
+}
+
+#[tokio::test]
+async fn lang_publish_writes_the_frameworks_text_to_a_language_file() {
+    let root = root(
+        "publish",
+        &[("lang/es.json", r#"{"Previous": "Anterior", "Dashboard": "Tablero"}"#)],
+    );
+    let app = configure(&root).create();
+    let read = |locale: &str| -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(root.join(format!("lang/{locale}.json"))).unwrap()).unwrap()
+    };
+
+    app.command("lang:publish es")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("lang/es.json");
+
+    let spanish = read("es");
+    assert_eq!(spanish.keys().take(2).collect::<Vec<_>>(), ["Previous", "Dashboard"]);
+    assert_eq!(spanish["Previous"], "Anterior", "translations stay");
+    assert_eq!(spanish["Next"], "Next");
+    assert_eq!(
+        spanish["The :attribute field is required."],
+        "The :attribute field is required."
+    );
+    assert_eq!(spanish["Reset your password"], "Reset your password");
+
+    app.command("lang:publish es --force").await.assert_successful();
+    assert_eq!(read("es")["Previous"], "Previous");
+    assert_eq!(read("es")["Dashboard"], "Tablero", "the application's own text stays");
+
+    app.command("lang:publish").await.assert_successful();
+    assert_eq!(
+        read("en")["Next"],
+        "Next",
+        "without a language, APP_LOCALE's file is written"
+    );
+
+    app.command("lang:publish ../secrets").await.assert_failed();
+    std::fs::write(root.join("lang/fr.json"), "[]").unwrap();
+    app.command("lang:publish fr")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("isn't a JSON object of strings");
+}
+
+/// `resources/lang/en.json` is what `lang:publish` writes, so it holds every text the framework
+/// translates: validation's default messages, the text its code translates, and its templates'.
+#[test]
+fn the_published_text_is_every_text_the_framework_translates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let published: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(root.join("resources/lang/en.json")).unwrap()).unwrap();
+    for (text, english) in &published {
+        assert_eq!(english, text, "the published English text is the text itself");
+    }
+
+    let literal = r#""((?:[^"\\]|\\.)*)""#;
+    let mut translated = std::collections::BTreeSet::new();
+
+    let messages = std::fs::read_to_string(root.join("crates/http/src/validation/messages.rs")).unwrap();
+    let defaults = &messages[messages.find("fn default(rule: &str)").unwrap()..];
+    let defaults = &defaults[..defaults.find("\n}\n").unwrap()];
+    for found in regex::Regex::new(&format!("=> {literal}"))
+        .unwrap()
+        .captures_iter(defaults)
+    {
+        translated.insert(found[1].to_owned());
+    }
+
+    let calls = regex::Regex::new(&format!(r"lang::(?:get!|translate)\(\s*(?:{literal}|([A-Z_]+)\b)")).unwrap();
+    let constants = regex::Regex::new(&format!(r"const ([A-Z_]+): &str = {literal};")).unwrap();
+    for file in files(&root.join("src"), "rs")
+        .into_iter()
+        .chain(files(&root.join("crates"), "rs"))
+    {
+        let path = file.to_string_lossy();
+        if path.contains("/tests") || path.ends_with("tests.rs") {
+            continue;
+        }
+        let code = std::fs::read_to_string(&file).unwrap();
+        let constants: std::collections::HashMap<String, String> = constants
+            .captures_iter(&code)
+            .map(|found| (found[1].to_owned(), found[2].to_owned()))
+            .collect();
+        for line in code.lines().filter(|line| !line.trim_start().starts_with("//")) {
+            for found in calls.captures_iter(line) {
+                match (found.get(1), found.get(2)) {
+                    (Some(text), _) => translated.insert(text.as_str().to_owned()),
+                    (None, Some(name)) => translated.insert(constants[name.as_str()].clone()),
+                    _ => unreachable!(),
+                };
+            }
+        }
+    }
+
+    let templates = regex::Regex::new(&format!(r"__\(\s*{literal}")).unwrap();
+    for file in files(&root.join("resources/views"), "html") {
+        for found in templates.captures_iter(&std::fs::read_to_string(file).unwrap()) {
+            translated.insert(found[1].to_owned());
+        }
+    }
+
+    let published: std::collections::BTreeSet<String> = published.keys().cloned().collect();
+    assert_eq!(
+        published.difference(&translated).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "text in resources/lang/en.json that the framework no longer translates"
+    );
+    assert_eq!(
+        translated.difference(&published).collect::<Vec<_>>(),
+        Vec::<&String>::new(),
+        "text the framework translates that resources/lang/en.json is missing"
+    );
+}
+
+fn files(directory: &Path, extension: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path, extension));
+        } else if path.extension().is_some_and(|found| found == extension) {
+            found.push(path);
+        }
+    }
+
+    found
 }
 
 #[tokio::test]
