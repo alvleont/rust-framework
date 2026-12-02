@@ -953,20 +953,20 @@ fn files(directory: &Path, extension: &str) -> Vec<std::path::PathBuf> {
 }
 
 #[tokio::test]
-async fn a_language_may_be_split_across_files_in_its_directory() {
+async fn a_languages_text_may_be_split_across_files() {
     let root = root(
         "directories",
         &[
             ("lang/es.json", r#"{"Dashboard": "Tablero"}"#),
             (
-                "lang/es/billing.json",
+                "lang/es.billing.json",
                 r#"{"Invoice": "Factura", "Dashboard": "Panel de facturas", "Total": "Total a pagar"}"#,
             ),
             (
-                "lang/es/orders.json",
+                "lang/es.orders.json",
                 r#"{"Order": "Pedido", "Total": "Total del pedido"}"#,
             ),
-            ("lang/de/orders.json", r#"{"Order": "Bestellung"}"#),
+            ("lang/de.orders.json", r#"{"Order": "Bestellung"}"#),
         ],
     );
     let app = configure(&root)
@@ -984,7 +984,11 @@ async fn a_language_may_be_split_across_files_in_its_directory() {
         lang::set_locale("es");
         assert_eq!(lang::get!("Invoice"), "Factura");
         assert_eq!(lang::get!("Order"), "Pedido");
-        assert_eq!(lang::get!("Dashboard"), "Tablero", "lang/es.json wins over lang/es/");
+        assert_eq!(
+            lang::get!("Dashboard"),
+            "Tablero",
+            "lang/es.json wins over lang/es.*.json"
+        );
         assert_eq!(lang::get!("Total"), "Total del pedido", "the file that sorts last wins");
         assert_eq!(lang::get!("Settings"), "Ajustes", "the package fills the gaps");
 
@@ -996,7 +1000,7 @@ async fn a_language_may_be_split_across_files_in_its_directory() {
     assert_eq!(
         app.get("/locale").header("accept-language", "de").await.text(),
         "de",
-        "a language with only a directory is one the application speaks"
+        "a language with only other text files is one the application speaks"
     );
 }
 
@@ -1179,4 +1183,38 @@ async fn adding_lines_while_files_reload_finishes() {
     tokio::time::timeout(std::time::Duration::from_secs(60), race)
         .await
         .expect("adding lines while the files reload deadlocked");
+}
+
+#[tokio::test]
+async fn short_key_files_dont_translate_text() {
+    let root = root(
+        "short-keys-arent-text",
+        &[
+            SPANISH,
+            ("lang/es/posts.json", r#"{"title": "Publicaciones", "size": "Tamaño"}"#),
+        ],
+    );
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(lang::get!("title"), "title");
+            assert_eq!(lang::get!("posts.title"), "Publicaciones");
+            assert!(!lang::has("title"));
+        })
+        .await;
+
+    let response = shop(&root)
+        .post("/api/orders")
+        .header("accept-language", "es")
+        .json(json!({"email": "taylor@example.com"}))
+        .await;
+
+    assert_eq!(
+        response.json()["errors"]["size"],
+        json!(["Elige un size."]),
+        "a short key file doesn't rename the field"
+    );
 }

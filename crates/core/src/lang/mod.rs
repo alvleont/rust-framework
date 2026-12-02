@@ -862,8 +862,9 @@ impl Translations {
 }
 
 impl Files {
-    /// Adds a file's translations. A file in a language's directory, such as `es/orders.json`,
-    /// may also nest objects, which only short keys such as `orders.status.shipped` reach.
+    /// Adds a file's translations: a text file's, such as `es.json` or `es.orders.json`, or else a
+    /// short key file's, such as `es/orders.json`, which may nest objects and which only short keys
+    /// such as `orders.status.shipped` read.
     fn add(&mut self, locale: &str, bytes: &[u8], path: &Path, group: Option<&str>) -> Result<(), String> {
         let Some(group) = group else {
             let lines: HashMap<String, String> = serde_json::from_slice(bytes)
@@ -883,12 +884,6 @@ impl Files {
         if let Some(key) = nested_non_string(&lines) {
             return Err(invalid(&format!("`{key}` isn't a string or an object")));
         }
-        self.extend(
-            locale,
-            lines
-                .iter()
-                .filter_map(|(text, line)| Some((text.clone(), line.as_str()?.to_owned()))),
-        );
         merge(
             self.groups
                 .entry(normalize(locale))
@@ -936,7 +931,7 @@ impl Source {
         };
         for package in &self.packages {
             let mut paths: Vec<&str> = package.files().map(|(path, _)| path).collect();
-            paths.sort_by_key(|path| (!path.contains('/'), *path));
+            paths.sort_by_key(|path| read_order(path));
             for path in paths {
                 if let Some(locale) = json_locale(path)
                     && let Some(bytes) = package.read(path, self.debug)
@@ -964,16 +959,19 @@ impl Source {
         Ok(files)
     }
 
-    /// The JSON files in the application's `lang` directory, in the order they're read: each
-    /// language's directory, such as `lang/es/orders.json`, then the files beside them, such as
-    /// `lang/es.json`, so `lang/es.json` wins when both translate a text.
+    /// The JSON files in the application's `lang` directory, in the order they're read: the short
+    /// key files in each language's directory, such as `lang/es/orders.json`, then the text files,
+    /// with each language's own file, such as `lang/es.json`, after its others, such as
+    /// `lang/es.orders.json`, so that it wins when both translate a text.
     fn application_files(&self) -> Result<Vec<PathBuf>, String> {
         let paths = entries(&self.directory)?;
         let mut files = Vec::new();
         for directory in paths.iter().filter(|path| path.is_dir()) {
             files.extend(entries(directory)?.into_iter().filter(|path| path.is_file()));
         }
-        files.extend(paths.into_iter().filter(|path| path.is_file()));
+        let mut text: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        text.sort_by_key(|path| read_order(&path.file_name().unwrap_or_default().to_string_lossy()));
+        files.extend(text);
 
         Ok(files)
     }
@@ -1002,6 +1000,16 @@ impl Source {
             })
             .collect()
     }
+}
+
+/// The order files are read in, where a later file wins: short key files, then text files, with
+/// a language's own file, such as `es.json`, after its others, such as `es.orders.json`.
+fn read_order(path: &str) -> (bool, bool, String) {
+    let own = path
+        .strip_suffix(".json")
+        .is_some_and(|name| !name.contains(['.', '/']));
+
+    (!path.contains('/'), own, path.to_owned())
 }
 
 /// The file name of a file in a language's directory, such as `orders` for `es/orders.json`.
@@ -1050,14 +1058,19 @@ fn entries(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-/// The locale a JSON file holds: `es` for `es.json`, and for each file in `es/`, such as
-/// `es/orders.json`.
+/// The locale a JSON file holds: `es` for the text files `es.json` and `es.orders.json`, and for
+/// the short key files in `es/`, such as `es/orders.json`.
 fn json_locale(path: &str) -> Option<&str> {
     let valid = |name: &str| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
     let path = path.strip_suffix(".json")?;
     match path.split_once('/') {
-        None => Some(path).filter(|locale| valid(locale)),
-        Some((locale, file)) => Some(locale).filter(|locale| valid(locale) && valid(file)),
+        None => {
+            let locale = path
+                .split_once('.')
+                .map_or(path, |(locale, name)| if valid(name) { locale } else { "" });
+            Some(locale).filter(|locale| valid(locale))
+        }
+        Some((locale, file)) => Some(locale).filter(|locale| valid(locale) && valid(file) && !file.contains('.')),
     }
 }
 
@@ -1118,6 +1131,9 @@ mod tests {
         assert_eq!(json_locale("es.json"), Some("es"));
         assert_eq!(json_locale("pt_BR.json"), Some("pt_BR"));
         assert_eq!(json_locale("es/orders.json"), Some("es"));
+        assert_eq!(json_locale("es.orders.json"), Some("es"));
+        assert_eq!(json_locale("pt_BR.orders.json"), Some("pt_BR"));
+        assert_eq!(json_locale("es..json"), None);
         assert_eq!(json_locale("es/orders/shipping.json"), None);
         assert_eq!(json_locale("es/.json"), None);
         assert_eq!(json_locale(".json"), None);
