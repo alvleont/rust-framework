@@ -239,8 +239,11 @@ fn choose_and_replace(line: &str, locale: &str, count: Number, replacements: &[(
 /// file translates it, or the fallback locale when `locale` has no translation, as in Laravel
 /// Classic.
 fn line_for_choice(context: &Context, text: &str, locale: &str) -> (String, String) {
-    match lookup(context, text, locale, true) {
-        Some((locale, line)) => (line, locale),
+    context.part::<Translations>().refresh();
+    match lookup(context, text, locale, true, |locale, line| {
+        (line.to_owned(), locale.to_owned())
+    }) {
+        Some(found) => found,
         None => (
             missing(context, text, locale).unwrap_or_else(|| text.to_owned()),
             fallback_of(context),
@@ -425,11 +428,11 @@ pub fn add_lines<K: Into<String>, V: Into<String>>(locale: &str, lines: impl Int
 fn exists(context: &Context, text: &str, locale: &str, fallback: bool) -> bool {
     let translations = context.part::<Translations>();
     translations.refresh();
-    if translations.find(locale, text).is_some() {
+    if translations.files().find(locale, text).is_some() {
         return true;
     }
 
-    lookup(context, text, locale, fallback).is_some_and(|(_, line)| line != text)
+    lookup(context, text, locale, fallback, |_, line| line != text).unwrap_or(false)
 }
 
 /// The current language: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -438,13 +441,20 @@ fn current(context: &Context) -> String {
 }
 
 fn fallback_of(context: &Context) -> String {
+    chosen_fallback(context).map_or_else(
+        || context.config().app.fallback_locale.clone(),
+        |locale| locale.to_string(),
+    )
+}
+
+/// The fallback language [`set_fallback`] chose for this context, if it chose one.
+fn chosen_fallback(context: &Context) -> Option<Arc<str>> {
     context
         .local::<ChosenFallback>()
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .as_deref()
-        .map_or_else(|| context.config().app.fallback_locale.clone(), str::to_owned)
+        .clone()
 }
 
 /// Sets the language of `context`, as a queued job does with the language it was queued in.
@@ -526,50 +536,72 @@ pub fn translate(text: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn find_line(key: &str) -> Option<String> {
     let context = Context::current()?;
+    context.part::<Translations>().refresh();
+    let chosen = chosen(&context);
+    let locale = chosen.as_deref().unwrap_or(&context.config().app.locale);
 
-    lookup(&context, key, &current(&context), true).map(|(_, line)| line)
+    lookup(&context, key, locale, true, |_, line| line.to_owned())
 }
 
 fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
-    line(context, text, &current(context)).map_or(Cow::Borrowed(text), Cow::Owned)
+    let chosen = chosen(context);
+    let locale = chosen.as_deref().unwrap_or(&context.config().app.locale);
+
+    line(context, text, locale).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// The translation of `text` in `locale` or the fallback language, or else the one the missing
 /// translation handler gives.
 fn line(context: &Context, text: &str, locale: &str) -> Option<String> {
-    lookup(context, text, locale, true)
-        .map(|(_, line)| line)
-        .or_else(|| missing(context, text, locale))
+    context.part::<Translations>().refresh();
+
+    lookup(context, text, locale, true, |_, line| line.to_owned()).or_else(|| missing(context, text, locale))
 }
 
-/// The first translation of `text` among `locale`'s candidates, and with `fallback` the fallback
-/// language's, with the locale it was found in.
-fn lookup(context: &Context, text: &str, locale: &str, fallback: bool) -> Option<(String, String)> {
+/// Calls `found` with the first translation of `text` among `locale`'s candidates, and with
+/// `fallback` the fallback language's, and the locale it was found in. It borrows the lines, so
+/// only `found` copies what it keeps.
+fn lookup<R>(
+    context: &Context,
+    text: &str,
+    locale: &str,
+    fallback: bool,
+    found: impl FnOnce(&str, &str) -> R,
+) -> Option<R> {
     let translations = context.part::<Translations>();
-    if translations.is_empty() {
+    let chosen = fallback.then(|| chosen_fallback(context)).flatten();
+    let fallback_locale = match &chosen {
+        Some(chosen) => &**chosen,
+        None if fallback => context.config().app.fallback_locale.as_str(),
+        None => locale,
+    };
+    // The callback runs before the files are locked, so it may translate text itself.
+    let determined = translations
+        .handlers
+        .locales
+        .as_ref()
+        .filter(|_| fallback)
+        .map(|determine| determine(candidates(locale, fallback_locale).map(str::to_owned).collect()));
+
+    let files = translations.files();
+    if files.locales.is_empty() && files.groups.is_empty() {
         return None;
     }
-    let fallback = fallback.then(|| fallback_of(context));
-    let mut locales: Vec<String> = candidates(locale, fallback.as_deref().unwrap_or(locale))
-        .map(str::to_owned)
-        .collect();
-    if fallback.is_some()
-        && let Some(determine) = &translations.handlers.locales
-    {
-        locales = determine(locales);
-    }
+    // An empty text translation stops the lookup and shows the text, while an empty short key is
+    // an empty line, as in Laravel Classic.
+    let line = |locale: &str| match files.find(locale, text) {
+        Some("") => Some(text),
+        Some(line) => Some(line),
+        None => files.short(locale, text),
+    };
+    let (locale, line) = match &determined {
+        Some(locales) => locales
+            .iter()
+            .find_map(|locale| Some((locale.as_str(), line(locale)?)))?,
+        None => candidates(locale, fallback_locale).find_map(|locale| Some((locale, line(locale)?)))?,
+    };
 
-    locales.into_iter().find_map(|locale| {
-        // An empty text translation stops the lookup and shows the text, while an empty short key
-        // is an empty line, as in Laravel Classic.
-        let line = match translations.find(&locale, text) {
-            Some(line) if line.is_empty() => text.to_owned(),
-            Some(line) => line,
-            None => translations.short(&locale, text)?,
-        };
-
-        Some((locale, line))
-    })
+    Some(found(locale, line))
 }
 
 thread_local! {
@@ -824,13 +856,8 @@ impl Translations {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.refresh();
-        self.files
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .locales
-            .is_empty()
+    fn files(&self) -> std::sync::RwLockReadGuard<'_, Files> {
+        self.files.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The locales of the application's own files. A package's files translate its text into
@@ -842,24 +869,6 @@ impl Translations {
             .unwrap_or_else(PoisonError::into_inner)
             .application
             .clone()
-    }
-
-    fn find(&self, locale: &str, text: &str) -> Option<String> {
-        self.files
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .locales
-            .get(&normalize(locale))
-            .and_then(|(_, lines)| lines.get(text))
-            .cloned()
-    }
-
-    /// The line of a short key such as `orders.shipped` in `locale`.
-    fn short(&self, locale: &str, key: &str) -> Option<String> {
-        self.files
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .short(locale, key)
     }
 }
 
@@ -901,11 +910,11 @@ impl Files {
     /// The line of a short key such as `orders.shipped` in `locale`: the `shipped` string of the
     /// `orders.json` file in the language's directory. Like Laravel Classic's `Arr::get`, a key
     /// that the file holds as written, dots and all, wins over the path through nested objects.
-    fn short(&self, locale: &str, key: &str) -> Option<String> {
+    fn short(&self, locale: &str, key: &str) -> Option<&str> {
         let (group, item) = key.split_once('.')?;
         let lines = self.groups.get(&normalize(locale))?.get(group)?;
         if let Some(Value::String(line)) = lines.get(item) {
-            return Some(line.clone());
+            return Some(line);
         }
         let mut segments = item.split('.');
         let mut value = lines.get(segments.next()?)?;
@@ -913,7 +922,14 @@ impl Files {
             value = value.as_object()?.get(segment)?;
         }
 
-        value.as_str().map(str::to_owned)
+        value.as_str()
+    }
+
+    fn find(&self, locale: &str, text: &str) -> Option<&str> {
+        self.locales
+            .get(&normalize(locale))
+            .and_then(|(_, lines)| lines.get(text))
+            .map(String::as_str)
     }
 
     fn extend(&mut self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
@@ -1109,7 +1125,7 @@ mod tests {
         translations.extend("ES", [("Dashboard".to_owned(), "Panel".to_owned())]);
 
         assert_eq!(translations.added.lock().unwrap().len(), 1);
-        assert_eq!(translations.find("es", "Dashboard").as_deref(), Some("Panel"));
+        assert_eq!(translations.files().find("es", "Dashboard"), Some("Panel"));
     }
 
     #[test]
