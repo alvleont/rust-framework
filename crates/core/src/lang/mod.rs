@@ -572,17 +572,22 @@ fn missing(context: &Context, text: &str, locale: &str) -> Option<String> {
     line.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// The languages to look in, in order: the locale, its language without the region (`pt` for
-/// `pt_BR`), and the same for the fallback locale.
+/// The languages to look in, in order: the locale, the locale without each of its trailing parts
+/// (`zh_Hant` then `zh` for `zh_Hant_TW`), and the same for the fallback locale.
 fn candidates<'a>(locale: &'a str, fallback: &'a str) -> impl Iterator<Item = &'a str> {
-    let mut seen: Vec<&str> = Vec::with_capacity(4);
-    [locale, language(locale), fallback, language(fallback)]
-        .into_iter()
-        .filter(move |candidate| {
-            let new = !seen.iter().any(|earlier| same_locale(earlier, candidate));
-            seen.push(candidate);
-            new
-        })
+    let mut seen: Vec<&str> = Vec::with_capacity(6);
+    parents(locale).chain(parents(fallback)).filter(move |candidate| {
+        let new = !seen.iter().any(|earlier| same_locale(earlier, candidate));
+        seen.push(candidate);
+        new
+    })
+}
+
+/// The locale, then the locale without each of its trailing parts.
+fn parents(locale: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(locale), |locale| {
+        locale.rfind(['_', '-']).map(|end| &locale[..end])
+    })
 }
 
 fn language(locale: &str) -> &str {
@@ -834,6 +839,10 @@ mod tests {
         assert_eq!(candidates("pt_BR", "en").collect::<Vec<_>>(), ["pt_BR", "pt", "en"]);
         assert_eq!(candidates("en", "en").collect::<Vec<_>>(), ["en"]);
         assert_eq!(candidates("pt-br", "pt_BR").collect::<Vec<_>>(), ["pt-br", "pt"]);
+        assert_eq!(
+            candidates("zh_Hant_TW", "en").collect::<Vec<_>>(),
+            ["zh_Hant_TW", "zh_Hant", "zh", "en"]
+        );
     }
 
     #[test]

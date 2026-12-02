@@ -63,7 +63,7 @@ Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json`
 }
 ```
 
-When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
+When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json` and `zh_Hant_TW` reads `zh_Hant.json` then `zh.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
 Laravel reads the files when your application starts, so restart it after you edit them. A file that isn't a JSON object of strings stops the application from starting, with an error naming the file.
 
