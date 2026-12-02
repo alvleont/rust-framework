@@ -705,6 +705,8 @@ impl fmt::Debug for Handlers {
 pub struct Translations {
     /// Translations by normalized locale, then by English text.
     locales: RwLock<HashMap<String, (String, HashMap<String, String>)>>,
+    /// The locales of the application's own files, which it answers requests in.
+    application: Vec<String>,
     handlers: Handlers,
 }
 
@@ -744,6 +746,7 @@ impl Translations {
             };
             let bytes = std::fs::read(&path).map_err(|error| format!("`{}` can't be read: {error}", path.display()))?;
             translations.add(locale, &bytes, &path)?;
+            translations.application.push(locale.to_owned());
         }
 
         Ok(translations)
@@ -778,13 +781,10 @@ impl Translations {
         self.locales.read().unwrap_or_else(PoisonError::into_inner).is_empty()
     }
 
+    /// The locales of the application's own files. A package's files translate its text into
+    /// more languages, but the application doesn't speak them.
     fn locales(&self) -> Vec<String> {
-        self.locales
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .map(|(locale, _)| locale.clone())
-            .collect()
+        self.application.clone()
     }
 
     fn find(&self, locale: &str, text: &str) -> Option<String> {

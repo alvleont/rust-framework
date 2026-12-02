@@ -736,3 +736,41 @@ async fn an_empty_translation_shows_the_text() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn packages_translate_their_text_without_adding_languages_to_the_application() {
+    let root = root("package-locales", &[("lang/es.json", r#"{"Dashboard": "Tablero"}"#)]);
+    let app = configure(&root)
+        .with_services(|app| {
+            app.translations(laravel::embed!("tests/fixtures/package/lang"));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/locale", async |request: Request| request.preferred_locale());
+            });
+        })
+        .create();
+
+    assert_eq!(app.get("/locale").header("accept-language", "de").await.text(), "en");
+    assert_eq!(
+        app.get("/locale")
+            .header("accept-language", "de, es;q=0.5")
+            .await
+            .text(),
+        "es"
+    );
+
+    app.scope(async || {
+        lang::set_locale("es");
+        assert_eq!(lang::get!("Dashboard"), "Tablero", "the application's translation wins");
+        assert_eq!(
+            lang::get!("Settings"),
+            "Ajustes",
+            "the package's translation fills the gaps"
+        );
+
+        lang::set_locale("de");
+        assert_eq!(lang::get!("Dashboard"), "Übersicht");
+    })
+    .await;
+}
