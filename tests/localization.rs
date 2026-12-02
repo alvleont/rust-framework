@@ -716,3 +716,23 @@ async fn emails_and_notifications_are_built_in_their_recipients_locale() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn an_empty_translation_shows_the_text() {
+    let root = root(
+        "empty",
+        &[("lang/es.json", r#"{"Settings": "", "file|files": ""}"#), FRENCH],
+    );
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            assert_eq!(lang::get!("Settings"), "Settings", "French isn't used either");
+            assert!(lang::has("Settings"), "Spanish's own file has the text");
+            assert!(!lang::has_for_locale("Settings", "pt"));
+            assert_eq!(lang::choice!("file|files", 2), "files");
+        })
+        .await;
+}

@@ -544,9 +544,13 @@ fn lookup(context: &Context, text: &str, locale: &str, fallback: bool) -> Option
         locales = determine(locales);
     }
 
-    locales
-        .into_iter()
-        .find_map(|locale| translations.find(&locale, text).map(|line| (locale, line)))
+    locales.into_iter().find_map(|locale| {
+        let line = translations.find(&locale, text)?;
+        // An empty translation stops the lookup and shows the text, as in Laravel Classic.
+        let line = if line.is_empty() { text.to_owned() } else { line };
+
+        Some((locale, line))
+    })
 }
 
 thread_local! {
