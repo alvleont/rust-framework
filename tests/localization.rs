@@ -776,6 +776,54 @@ async fn packages_translate_their_text_without_adding_languages_to_the_applicati
 }
 
 #[tokio::test]
+async fn files_are_read_again_after_an_edit_in_debug_mode() {
+    let root = root("reload", &[("lang/es.json", r#"{"Dashboard": "Tablero"}"#)]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "true"),
+        ]))
+        .create();
+
+    app.scope(async || {
+        lang::set_locale("es");
+        lang::add_lines("es", [("Settings", "Ajustes")]);
+        assert_eq!(lang::get!("Dashboard"), "Tablero");
+
+        std::fs::write(root.join("lang/es.json"), r#"{"Dashboard": "Panel de control"}"#).unwrap();
+        assert_eq!(lang::get!("Dashboard"), "Panel de control");
+        assert_eq!(lang::get!("Settings"), "Ajustes", "added lines survive the reload");
+
+        std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": "Tableau de bord"}"#).unwrap();
+        lang::set_locale("fr");
+        assert_eq!(lang::get!("Dashboard"), "Tableau de bord", "new files are read too");
+
+        std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": ["broken"]}"#).unwrap();
+        assert_eq!(
+            lang::get!("Dashboard"),
+            "Tableau de bord",
+            "a broken file keeps the last translations"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn files_are_read_once_outside_debug_mode() {
+    let root = root("no-reload", &[("lang/es.json", r#"{"Dashboard": "Tablero"}"#)]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+            std::fs::write(root.join("lang/es.json"), r#"{"Dashboard": "Panel de control"}"#).unwrap();
+
+            assert_eq!(lang::get!("Dashboard"), "Tablero");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_lang_path_that_isnt_a_directory_means_no_translations() {
     let root = root("not-a-directory", &[("lang", "")]);
 

@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::SystemTime;
 
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
@@ -420,7 +421,9 @@ pub fn add_lines<K: Into<String>, V: Into<String>>(locale: &str, lines: impl Int
 }
 
 fn exists(context: &Context, text: &str, locale: &str, fallback: bool) -> bool {
-    if context.part::<Translations>().find(locale, text).is_some() {
+    let translations = context.part::<Translations>();
+    translations.refresh();
+    if translations.find(locale, text).is_some() {
         return true;
     }
 
@@ -703,60 +706,53 @@ impl fmt::Debug for Handlers {
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Translations {
+    files: RwLock<Files>,
+    /// The lines [`add_lines`] added, which a reload keeps.
+    added: Mutex<Vec<(String, String, String)>>,
+    source: Source,
+    handlers: Handlers,
+}
+
+/// What the files hold.
+#[derive(Debug, Default)]
+struct Files {
     /// Translations by normalized locale, then by English text.
-    locales: RwLock<HashMap<String, (String, HashMap<String, String>)>>,
+    locales: HashMap<String, (String, HashMap<String, String>)>,
     /// The locales of the application's own files, which it answers requests in.
     application: Vec<String>,
-    handlers: Handlers,
+    /// The files' sizes and times, which tell a reload in debug mode that a file changed.
+    stamps: Vec<(PathBuf, Option<SystemTime>, u64)>,
+}
+
+/// Where the files are, to read them again in debug mode.
+#[derive(Debug, Default)]
+struct Source {
+    directory: PathBuf,
+    packages: Vec<Embedded>,
+    debug: bool,
 }
 
 impl Translations {
     /// Reads the JSON files of the packages' embedded directories, in order, then of `directory`.
-    /// A later file's translation of a text replaces an earlier one's.
+    /// A later file's translation of a text replaces an earlier one's. In debug mode, the files
+    /// are read again when one changes, so edits show without a restart.
     ///
     /// # Errors
     ///
     /// Returns an error naming a file that can't be read or isn't a JSON object of strings.
     pub fn load(directory: &Path, packages: &[Embedded], debug: bool) -> Result<Self, String> {
-        let mut translations = Self::default();
-        for package in packages {
-            for (path, _) in package.files() {
-                if let Some(locale) = json_locale(path)
-                    && let Some(bytes) = package.read(path, debug)
-                {
-                    translations.add(locale, &bytes, &package.path(path))?;
-                }
-            }
-        }
-
-        let entries = match std::fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(translations);
-            }
-            Err(error) => return Err(format!("`{}` can't be read: {error}", directory.display())),
+        let source = Source {
+            directory: directory.to_owned(),
+            packages: packages.to_vec(),
+            debug,
         };
-        let mut paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .collect();
-        paths.sort();
-        for path in paths {
-            let Some(locale) = path.file_name().and_then(|name| name.to_str()).and_then(json_locale) else {
-                continue;
-            };
-            let bytes = std::fs::read(&path).map_err(|error| format!("`{}` can't be read: {error}", path.display()))?;
-            translations.add(locale, &bytes, &path)?;
-            translations.application.push(locale.to_owned());
-        }
 
-        Ok(translations)
+        Ok(Self {
+            files: RwLock::new(source.read()?),
+            added: Mutex::default(),
+            source,
+            handlers: Handlers::default(),
+        })
     }
 
     /// Uses the callbacks a service provider registered.
@@ -766,6 +762,78 @@ impl Translations {
         self
     }
 
+    fn extend(&self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
+        let lines: Vec<(String, String)> = lines.into_iter().collect();
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        added.extend(
+            lines
+                .iter()
+                .map(|(text, line)| (locale.to_owned(), text.clone(), line.clone())),
+        );
+        self.files
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(locale, lines);
+    }
+
+    /// In debug mode, reads the files again when one was added, removed, or changed since they
+    /// were read. A file that can't be read keeps the earlier translations and logs an error.
+    fn refresh(&self) {
+        if !self.source.debug {
+            return;
+        }
+        let stamps = self.source.stamps();
+        if self.files.read().unwrap_or_else(PoisonError::into_inner).stamps == stamps {
+            return;
+        }
+
+        let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
+        match self.source.read() {
+            Ok(mut read) => {
+                for (locale, text, line) in self.added.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+                    read.extend(locale, [(text.clone(), line.clone())]);
+                }
+                *files = read;
+            }
+            Err(error) => {
+                tracing::error!("the application's translations are invalid: {error}");
+                files.stamps = stamps;
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.refresh();
+        self.files
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .locales
+            .is_empty()
+    }
+
+    /// The locales of the application's own files. A package's files translate its text into
+    /// more languages, but the application doesn't speak them.
+    fn locales(&self) -> Vec<String> {
+        self.refresh();
+        self.files
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .application
+            .clone()
+    }
+
+    fn find(&self, locale: &str, text: &str) -> Option<String> {
+        self.files
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .locales
+            .get(&normalize(locale))
+            .and_then(|(_, lines)| lines.get(text))
+            .cloned()
+    }
+}
+
+impl Files {
     fn add(&mut self, locale: &str, bytes: &[u8], path: &Path) -> Result<(), String> {
         let lines: HashMap<String, String> = serde_json::from_slice(bytes)
             .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
@@ -774,33 +842,90 @@ impl Translations {
         Ok(())
     }
 
-    fn extend(&self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
+    fn extend(&mut self, locale: &str, lines: impl IntoIterator<Item = (String, String)>) {
         self.locales
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
             .entry(normalize(locale))
             .or_insert_with(|| (locale.to_owned(), HashMap::new()))
             .1
             .extend(lines);
     }
+}
 
-    fn is_empty(&self) -> bool {
-        self.locales.read().unwrap_or_else(PoisonError::into_inner).is_empty()
+impl Source {
+    fn read(&self) -> Result<Files, String> {
+        let mut files = Files {
+            stamps: self.stamps(),
+            ..Files::default()
+        };
+        for package in &self.packages {
+            for (path, _) in package.files() {
+                if let Some(locale) = json_locale(path)
+                    && let Some(bytes) = package.read(path, self.debug)
+                {
+                    files.add(locale, &bytes, &package.path(path))?;
+                }
+            }
+        }
+
+        for path in self.application_files()? {
+            let Some(locale) = path.file_name().and_then(|name| name.to_str()).and_then(json_locale) else {
+                continue;
+            };
+            let bytes = std::fs::read(&path).map_err(|error| format!("`{}` can't be read: {error}", path.display()))?;
+            files.add(locale, &bytes, &path)?;
+            files.application.push(locale.to_owned());
+        }
+
+        Ok(files)
     }
 
-    /// The locales of the application's own files. A package's files translate its text into
-    /// more languages, but the application doesn't speak them.
-    fn locales(&self) -> Vec<String> {
-        self.application.clone()
+    /// The files in the application's `lang` directory, in order.
+    fn application_files(&self) -> Result<Vec<PathBuf>, String> {
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(format!("`{}` can't be read: {error}", self.directory.display())),
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect();
+        paths.sort();
+
+        Ok(paths)
     }
 
-    fn find(&self, locale: &str, text: &str) -> Option<String> {
-        self.locales
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&normalize(locale))
-            .and_then(|(_, lines)| lines.get(text))
-            .cloned()
+    /// The size and modification time of each file that [`read`](Self::read) reads from disk.
+    fn stamps(&self) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+        if !self.debug {
+            return Vec::new();
+        }
+        let packages = self
+            .packages
+            .iter()
+            .filter(|package| package.on_disk(true))
+            .flat_map(|package| package.files().map(|(path, _)| package.path(path)));
+
+        self.application_files()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(packages)
+            .map(|path| {
+                let metadata = std::fs::metadata(&path).ok();
+                let modified = metadata.as_ref().and_then(|metadata| metadata.modified().ok());
+                let size = metadata.map_or(0, |metadata| metadata.len());
+
+                (path, modified, size)
+            })
+            .collect()
     }
 }
 
