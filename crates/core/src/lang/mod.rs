@@ -636,11 +636,12 @@ fn value<'a>(placeholder: &str, replacements: &'a [(&str, String)]) -> Option<Co
     if let Some((_, value)) = replacements.iter().find(|(name, _)| *name == placeholder) {
         return Some(Cow::Borrowed(value));
     }
+    // A one-letter name capitalizes the same both ways, and Classic gives it the uppercase value.
     replacements.iter().find_map(|(name, value)| {
-        if placeholder == capitalize(name) {
-            Some(Cow::Owned(capitalize(value)))
-        } else if placeholder == name.to_uppercase() {
+        if placeholder == name.to_uppercase() {
             Some(Cow::Owned(value.to_uppercase()))
+        } else if placeholder == capitalize(name) {
+            Some(Cow::Owned(capitalize(value)))
         } else {
             None
         }
@@ -821,6 +822,11 @@ mod tests {
             "At 10:30, :name_full"
         );
         assert_eq!(replaced("Ratio 2:", &[("name", "x")]), "Ratio 2:");
+    }
+
+    #[test]
+    fn a_one_letter_placeholder_in_capitals_is_the_uppercase_value() {
+        assert_eq!(replaced(":A, :a", &[("a", "xy")]), "XY, xy");
     }
 
     #[test]
