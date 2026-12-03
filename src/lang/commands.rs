@@ -69,7 +69,7 @@ impl LangPublish {
 fn read(path: &Path) -> Result<Map<String, Value>, String> {
     match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(Value::Object(lines)) => Ok(lines),
+            Ok(Value::Object(lines)) if lines.values().all(Value::is_string) => Ok(lines),
             _ => Err(format!("`{}` isn't a JSON object of strings", path.display())),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),

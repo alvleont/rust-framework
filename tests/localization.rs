@@ -866,6 +866,18 @@ async fn lang_publish_writes_the_frameworks_text_to_a_language_file() {
         .await
         .assert_failed()
         .assert_error_output_contains("isn't a JSON object of strings");
+
+    let nested = r#"{"Order": {"one": "Bestellung"}}"#;
+    std::fs::write(root.join("lang/de.json"), nested).unwrap();
+    app.command("lang:publish de")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("de.json` isn't a JSON object of strings");
+    assert_eq!(
+        std::fs::read_to_string(root.join("lang/de.json")).unwrap(),
+        nested,
+        "the file is left as it was"
+    );
 }
 
 /// `resources/lang/en.json` is what `lang:publish` writes, so it holds every text the framework
