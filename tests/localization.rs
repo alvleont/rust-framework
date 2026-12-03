@@ -905,30 +905,48 @@ fn the_published_text_is_every_text_the_framework_translates() {
     }
 
     let calls = regex::Regex::new(&format!(r"lang::(?:get!|translate)\(\s*(?:{literal}|([A-Z_]+)\b)")).unwrap();
-    let constants = regex::Regex::new(&format!(r"const ([A-Z_]+): &str = {literal};")).unwrap();
-    for file in files(&root.join("src"), "rs")
+    let constant = regex::Regex::new(&format!(r"const ([A-Z_]+): &str = {literal};")).unwrap();
+    let sources: Vec<(std::path::PathBuf, String)> = files(&root.join("src"), "rs")
         .into_iter()
         .chain(files(&root.join("crates"), "rs"))
-    {
-        let path = file.to_string_lossy();
-        if path.contains("/tests") || path.ends_with("tests.rs") {
-            continue;
-        }
-        let code = std::fs::read_to_string(&file).unwrap();
-        let constants: std::collections::HashMap<String, String> = constants
-            .captures_iter(&code)
-            .map(|found| (found[1].to_owned(), found[2].to_owned()))
-            .collect();
+        .filter(|file| {
+            let path = file.to_string_lossy();
+            !path.contains("/tests") && !path.ends_with("tests.rs")
+        })
+        .map(|file| {
+            let code = std::fs::read_to_string(&file).unwrap();
+            (file, code)
+        })
+        .collect();
+    // Constants are looked up across every file, since a call may name one defined elsewhere. A
+    // call that translates a variable can't be followed, so the text it translates must also go
+    // through a literal or a constant somewhere this test reads.
+    let constants: std::collections::HashMap<String, String> = sources
+        .iter()
+        .flat_map(|(_, code)| constant.captures_iter(code))
+        .map(|found| (found[1].to_owned(), found[2].to_owned()))
+        .collect();
+    let mut unresolved = Vec::new();
+    for (file, code) in &sources {
         for line in code.lines().filter(|line| !line.trim_start().starts_with("//")) {
             for found in calls.captures_iter(line) {
-                match (found.get(1), found.get(2)) {
-                    (Some(text), _) => translated.insert(text.as_str().to_owned()),
-                    (None, Some(name)) => translated.insert(constants[name.as_str()].clone()),
-                    _ => unreachable!(),
-                };
+                if let Some(text) = found.get(1) {
+                    translated.insert(text.as_str().to_owned());
+                } else if let Some(name) = found.get(2) {
+                    match constants.get(name.as_str()) {
+                        Some(text) => {
+                            translated.insert(text.clone());
+                        }
+                        None => unresolved.push(format!("{}: {}", file.display(), name.as_str())),
+                    }
+                }
             }
         }
     }
+    assert!(
+        unresolved.is_empty(),
+        "these calls translate a constant this test can't find a `const NAME: &str = \"..\";` for: {unresolved:?}"
+    );
 
     let templates = regex::Regex::new(&format!(r"__\(\s*{literal}")).unwrap();
     for file in files(&root.join("resources/views"), "html") {
