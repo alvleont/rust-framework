@@ -410,7 +410,7 @@ pub fn has(text: &str) -> bool {
 /// Panics outside the application.
 #[track_caller]
 #[must_use]
-pub fn has_for_locale(text: &str, locale: &str) -> bool {
+pub fn has_for_locale(locale: &str, text: &str) -> bool {
     exists(&Context::expect("lang::has_for_locale"), text, locale, false)
 }
 

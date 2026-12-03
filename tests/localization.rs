@@ -430,11 +430,11 @@ async fn translations_can_be_checked_and_read_in_another_locale() {
             assert!(lang::has("Settings"), "the current language's own file has it");
             assert!(lang::has("Dashboard"), "the fallback language has it");
             assert!(!lang::has("Not translated anywhere"));
-            assert!(!lang::has_for_locale("Dashboard", "en"));
-            assert!(lang::has_for_locale("Dashboard", "fr"));
-            assert!(lang::has_for_locale("Previous", "es"));
+            assert!(!lang::has_for_locale("en", "Dashboard"));
+            assert!(lang::has_for_locale("fr", "Dashboard"));
+            assert!(lang::has_for_locale("es", "Previous"));
             assert!(
-                !lang::has_for_locale("Settings", "es"),
+                !lang::has_for_locale("es", "Settings"),
                 "has_for_locale skips the fallback"
             );
 
@@ -731,7 +731,7 @@ async fn an_empty_translation_shows_the_text() {
 
             assert_eq!(lang::get!("Settings"), "Settings", "French isn't used either");
             assert!(lang::has("Settings"), "Spanish's own file has the text");
-            assert!(!lang::has_for_locale("Settings", "pt"));
+            assert!(!lang::has_for_locale("pt", "Settings"));
             assert_eq!(lang::choice!("file|files", 2), "files");
         })
         .await;
@@ -1073,8 +1073,8 @@ async fn short_keys_read_the_files_in_a_languages_directory() {
             assert_eq!(lang::choice!("orders.apples", 3), "3 manzanas");
             assert!(lang::has("orders.status.shipped"));
             assert!(!lang::has("orders.unknown"));
-            assert!(lang::has_for_locale("orders.status.lost", "fr"));
-            assert!(!lang::has_for_locale("orders.status.lost", "es"));
+            assert!(lang::has_for_locale("fr", "orders.status.lost"));
+            assert!(!lang::has_for_locale("es", "orders.status.lost"));
         })
         .await;
 }

@@ -258,7 +258,7 @@ if lang::has("Your order has shipped.") {
     // ...
 }
 
-if lang::has_for_locale("Your order has shipped.", "es") {
+if lang::has_for_locale("es", "Your order has shipped.") {
     // ...
 }
 ```
