@@ -83,10 +83,9 @@ Laravel reads the files when your application starts. A file that isn't a JSON o
 <a name="short-keys"></a>
 ### Short keys
 
-A translation may also be found by a short key instead of its English text, as in Laravel Classic. The part of the key before the first dot names a file in the language's directory, such as `lang/es/orders.json`, and the rest is the key in that file, through any nested objects:
+A translation may also be found by a short key instead of its English text, as in Laravel Classic. The part of the key before the first dot names a file in the language's directory, such as `lang/es/orders.json`, and the rest is the key in that file, through any nested objects. With this `lang/es/orders.json`:
 
 ```json
-// lang/es/orders.json
 {
     "shipped": "Tu pedido ha sido enviado.",
     "status": {
