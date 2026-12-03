@@ -791,14 +791,31 @@ async fn files_are_read_again_after_an_edit_in_debug_mode() {
         assert_eq!(lang::get!("Dashboard"), "Tablero");
 
         std::fs::write(root.join("lang/es.json"), r#"{"Dashboard": "Panel de control"}"#).unwrap();
-        assert_eq!(lang::get!("Dashboard"), "Panel de control");
-        assert_eq!(lang::get!("Settings"), "Ajustes", "added lines survive the reload");
+        assert_eq!(lang::get!("Dashboard"), "Tablero", "a request checks the files once");
+    })
+    .await;
 
-        std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": "Tableau de bord"}"#).unwrap();
+    app.scope(async || {
+        lang::set_locale("es");
+        assert_eq!(
+            lang::get!("Dashboard"),
+            "Panel de control",
+            "the next request reads the edit"
+        );
+        assert_eq!(lang::get!("Settings"), "Ajustes", "added lines survive the reload");
+    })
+    .await;
+
+    std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": "Tableau de bord"}"#).unwrap();
+    app.scope(async || {
         lang::set_locale("fr");
         assert_eq!(lang::get!("Dashboard"), "Tableau de bord", "new files are read too");
+    })
+    .await;
 
-        std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": ["broken"]}"#).unwrap();
+    std::fs::write(root.join("lang/fr.json"), r#"{"Dashboard": ["broken"]}"#).unwrap();
+    app.scope(async || {
+        lang::set_locale("fr");
         assert_eq!(
             lang::get!("Dashboard"),
             "Tableau de bord",
@@ -1193,22 +1210,35 @@ async fn adding_lines_while_files_reload_finishes() {
         .create();
     let file = root.join("lang/es.json");
 
-    let race = app.scope(async move || {
-        let editor = laravel::task::spawn_blocking(move || {
+    // Each round is its own request, so each one checks the files and may reload them.
+    let editor = tokio::spawn({
+        let app = app.clone();
+        async move {
             for round in 0..300 {
                 std::fs::write(&file, format!(r#"{{"Dashboard": "Tablero {round}"}}"#)).unwrap();
-                lang::set_locale("es");
-                let _ = lang::get!("Dashboard");
+                app.scope(async || {
+                    lang::set_locale("es");
+                    let _ = lang::get!("Dashboard");
+                })
+                .await;
             }
-        });
-        let adder = laravel::task::spawn_blocking(|| {
+        }
+    });
+    let adder = tokio::spawn({
+        let app = app.clone();
+        async move {
             for round in 0..300 {
-                lang::add_lines("es", [(format!("Line {round}"), "Línea".to_owned())]);
+                app.scope(async move || {
+                    lang::add_lines("es", [(format!("Line {round}"), "Línea".to_owned())]);
+                })
+                .await;
             }
-        });
+        }
+    });
+    let race = async {
         editor.await.unwrap();
         adder.await.unwrap();
-    });
+    };
 
     tokio::time::timeout(std::time::Duration::from_secs(60), race)
         .await

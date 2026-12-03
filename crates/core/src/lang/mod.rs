@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
@@ -239,7 +240,7 @@ fn choose_and_replace(line: &str, locale: &str, count: Number, replacements: &[(
 /// file translates it, or the fallback locale when `locale` has no translation, as in Laravel
 /// Classic.
 fn line_for_choice(context: &Context, text: &str, locale: &str) -> (String, String) {
-    context.part::<Translations>().refresh();
+    refresh(context);
     match lookup(context, text, locale, true, |locale, line| {
         (line.to_owned(), locale.to_owned())
     }) {
@@ -434,9 +435,8 @@ pub fn add_lines<K: Into<String>, V: Into<String>>(locale: &str, lines: impl Int
 }
 
 fn exists(context: &Context, text: &str, locale: &str, fallback: bool) -> bool {
-    let translations = context.part::<Translations>();
-    translations.refresh();
-    if translations.files().find(locale, text).is_some() {
+    refresh(context);
+    if context.part::<Translations>().files().find(locale, text).is_some() {
         return true;
     }
 
@@ -495,6 +495,7 @@ pub fn chosen(context: &Context) -> Option<Arc<str>> {
 #[doc(hidden)]
 #[must_use]
 pub fn locales(context: &Context) -> Vec<String> {
+    refresh(context);
     let default = &context.config().app.locale;
     let mut others: Vec<String> = context
         .part::<Translations>()
@@ -544,7 +545,7 @@ pub fn translate(text: &str) -> Cow<'_, str> {
 #[must_use]
 pub fn find_line(key: &str) -> Option<String> {
     let context = Context::current()?;
-    context.part::<Translations>().refresh();
+    refresh(&context);
     let chosen = chosen(&context);
     let locale = chosen.as_deref().unwrap_or(&context.config().app.locale);
 
@@ -561,7 +562,7 @@ fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
 /// The translation of `text` in `locale` or the fallback language, or else the one the missing
 /// translation handler gives.
 fn line(context: &Context, text: &str, locale: &str) -> Option<String> {
-    context.part::<Translations>().refresh();
+    refresh(context);
 
     lookup(context, text, locale, true, |_, line| line.to_owned()).or_else(|| missing(context, text, locale))
 }
@@ -725,6 +726,19 @@ struct Chosen(Mutex<Option<Arc<str>>>);
 #[derive(Default)]
 struct ChosenFallback(Mutex<Option<Arc<str>>>);
 
+/// Whether this request, command, or job already checked the files for edits in debug mode.
+#[derive(Default)]
+struct Refreshed(AtomicBool);
+
+/// In debug mode, reads the files again if one changed, once per request, command, or job, so a
+/// page that translates many texts checks the files once.
+fn refresh(context: &Context) {
+    let translations = context.part::<Translations>();
+    if translations.source.debug && !context.local::<Refreshed>().0.swap(true, Ordering::Relaxed) {
+        translations.refresh();
+    }
+}
+
 type MissingHandler = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 type LocalesHandler = Arc<dyn Fn(Vec<String>) -> Vec<String> + Send + Sync>;
 
@@ -871,7 +885,6 @@ impl Translations {
     /// The locales of the application's own files. A package's files translate its text into
     /// more languages, but the application doesn't speak them.
     fn locales(&self) -> Vec<String> {
-        self.refresh();
         self.files
             .read()
             .unwrap_or_else(PoisonError::into_inner)
