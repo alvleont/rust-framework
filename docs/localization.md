@@ -363,7 +363,7 @@ let summary = lang::with_locale(&user.locale, async {
 }).await;
 ```
 
-Tasks the future starts with [`task::spawn`](tasks.md) run in its language too. A task shares the language of the request or future that started it, so `lang::set_locale` in a task changes the language of both. To give a task a language of its own, run its code in `lang::with_locale`.
+Work the future starts runs in its language too: tasks from [`task::spawn`](tasks.md), `task::spawn_blocking`, and `task::background`, the producer of a streamed response, and callbacks that run after a database transaction commits. A task shares the language of the request or future that started it, so `lang::set_locale` in a task changes the language of both. To give a task a language of its own, run its code in `lang::with_locale`.
 
 <a name="package-translations"></a>
 ## Package translations

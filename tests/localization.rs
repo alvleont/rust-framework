@@ -1351,3 +1351,47 @@ async fn validation_values_of_booleans_use_classics_keys() {
         json!(["message cuando gift es sí."])
     );
 }
+
+#[tokio::test]
+async fn background_work_and_streamed_responses_keep_the_scoped_locale() {
+    let root = root("inherited-locale", &[SPANISH]);
+    let app = configure(&root)
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/streamed", async || {
+                    lang::with_locale("es", async {
+                        laravel::http::Streamed::channel(
+                            |sender| async move { sender.send(lang::get!("Previous")).await },
+                        )
+                    })
+                    .await
+                });
+            });
+        })
+        .create();
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.scope(async move || {
+        lang::with_locale("es", async move {
+            laravel::task::background(async move {
+                let _ = sender.send(lang::locale());
+
+                Ok(())
+            })
+            .unwrap();
+        })
+        .await;
+    })
+    .await;
+
+    assert_eq!(
+        receiver.await.unwrap(),
+        "es",
+        "background work keeps the scoped language"
+    );
+    assert_eq!(
+        app.get("/streamed").await.text(),
+        "Anterior",
+        "a streamed response keeps the scoped language"
+    );
+}

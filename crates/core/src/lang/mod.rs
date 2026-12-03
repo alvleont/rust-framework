@@ -323,6 +323,13 @@ pub fn scoped() -> Option<Scoped> {
     SCOPED.try_with(Arc::clone).ok()
 }
 
+/// Runs `future` in the [`with_locale`] language of the code that creates it, wherever it is
+/// polled. Every place that starts a task in the caller's context wraps the task with it.
+#[doc(hidden)]
+pub fn inherit<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    in_scope(scoped(), future)
+}
+
 /// Runs `future` in the [`with_locale`] language of the task that spawned it.
 #[doc(hidden)]
 pub async fn in_scope<F: Future>(scoped: Option<Scoped>, future: F) -> F::Output {

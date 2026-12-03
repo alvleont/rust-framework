@@ -123,7 +123,7 @@ where
     F::Output: Send + 'static,
 {
     let context = Context::expect("laravel::task::spawn()");
-    let future = crate::lang::in_scope(crate::lang::scoped(), future);
+    let future = crate::lang::inherit(future);
 
     tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
 }
@@ -243,7 +243,7 @@ pub fn run_background(
     #[cfg(feature = "database")]
     let context = context.without_database_transaction();
     let cut_off = context.cutting_off();
-    runtime.spawn(
+    runtime.spawn(crate::lang::inherit(
         context
             .clone()
             .scope(async move {
@@ -259,5 +259,5 @@ pub fn run_background(
                 }
             })
             .instrument(tracing::Span::current()),
-    );
+    ));
 }
